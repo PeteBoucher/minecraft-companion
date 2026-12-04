@@ -1,0 +1,463 @@
+"""Facts about the world, read over RCON.
+
+Every player name is checked against NAME_RE and the online list before it goes
+into a command, and structures/biomes only come from the allow-lists below, so
+nothing the model writes is ever pasted into a command as-is.
+"""
+
+import math
+import re
+from dataclasses import dataclass
+from typing import Protocol
+
+ID_RE = re.compile(r"^[a-z0-9_]{1,64}$")  # item, mob and objective ids from our own YAML
+SLOT_RE = re.compile(r"^(armor\.(head|chest|legs|feet)|weapon\.(mainhand|offhand))$")
+NAME_RE = re.compile(r"^\.?[A-Za-z0-9_]{1,16}$")  # Java names, plus Floodgate's "." prefix for Bedrock
+
+# name the model uses -> (locate argument, dimension it generates in)
+STRUCTURES = {
+    "village": ("#minecraft:village", "overworld"),
+    "mineshaft": ("#minecraft:mineshaft", "overworld"),
+    "ruined_portal": ("#minecraft:ruined_portal", "overworld"),
+    "shipwreck": ("#minecraft:shipwreck", "overworld"),
+    "ocean_ruin": ("#minecraft:ocean_ruin", "overworld"),
+    "desert_pyramid": ("minecraft:desert_pyramid", "overworld"),
+    "jungle_pyramid": ("minecraft:jungle_pyramid", "overworld"),
+    "igloo": ("minecraft:igloo", "overworld"),
+    "swamp_hut": ("minecraft:swamp_hut", "overworld"),
+    "pillager_outpost": ("minecraft:pillager_outpost", "overworld"),
+    "trial_chambers": ("minecraft:trial_chambers", "overworld"),
+    "trail_ruins": ("minecraft:trail_ruins", "overworld"),
+    "ancient_city": ("minecraft:ancient_city", "overworld"),
+    "ocean_monument": ("minecraft:monument", "overworld"),
+    "woodland_mansion": ("minecraft:mansion", "overworld"),
+    "stronghold": ("minecraft:stronghold", "overworld"),
+    "nether_fortress": ("minecraft:fortress", "the_nether"),
+    "bastion_remnant": ("minecraft:bastion_remnant", "the_nether"),
+    "end_city": ("minecraft:end_city", "the_end"),
+}
+
+BIOMES = {
+    "plains": "overworld", "sunflower_plains": "overworld", "forest": "overworld",
+    "flower_forest": "overworld", "birch_forest": "overworld", "dark_forest": "overworld",
+    "pale_garden": "overworld", "taiga": "overworld", "snowy_plains": "overworld",
+    "ice_spikes": "overworld", "desert": "overworld", "savanna": "overworld",
+    "badlands": "overworld", "jungle": "overworld", "bamboo_jungle": "overworld",
+    "swamp": "overworld", "mangrove_swamp": "overworld", "mushroom_fields": "overworld",
+    "cherry_grove": "overworld", "meadow": "overworld", "stony_peaks": "overworld",
+    "beach": "overworld", "warm_ocean": "overworld", "lush_caves": "overworld",
+    "dripstone_caves": "overworld", "deep_dark": "overworld",
+    "crimson_forest": "the_nether", "warped_forest": "the_nether",
+    "soul_sand_valley": "the_nether", "basalt_deltas": "the_nether",
+}
+
+# Every biome in the 26.3 server jar (data/minecraft/worldgen/biome), for working out where a player is.
+ALL_BIOMES = (
+    "badlands bamboo_jungle basalt_deltas beach birch_forest cherry_grove cold_ocean crimson_forest "
+    "dappled_forest dark_forest deep_cold_ocean deep_dark deep_frozen_ocean deep_lukewarm_ocean deep_ocean "
+    "desert dripstone_caves end_barrens end_highlands end_midlands eroded_badlands flower_forest forest "
+    "frozen_ocean frozen_peaks frozen_river grove ice_spikes jagged_peaks jungle lukewarm_ocean lush_caves "
+    "mangrove_swamp meadow mushroom_fields nether_wastes ocean old_growth_birch_forest old_growth_pine_taiga "
+    "old_growth_spruce_taiga pale_garden plains river savanna savanna_plateau small_end_islands snowy_beach "
+    "snowy_plains snowy_slopes snowy_taiga soul_sand_valley sparse_jungle stony_peaks stony_shore sulfur_caves "
+    "sunflower_plains swamp taiga the_end the_void warm_ocean warped_forest windswept_forest "
+    "windswept_gravelly_hills windswept_hills windswept_savanna wooded_badlands"
+).split()
+# From the same files: has_precipitation false, or temperature under 0.15 (snow instead of rain).
+DRY_BIOMES = frozenset(
+    "badlands basalt_deltas crimson_forest desert end_barrens end_highlands end_midlands eroded_badlands "
+    "nether_wastes savanna savanna_plateau small_end_islands soul_sand_valley the_end the_void warped_forest "
+    "windswept_savanna wooded_badlands".split())
+SNOWY_BIOMES = frozenset(
+    "frozen_ocean frozen_peaks frozen_river grove ice_spikes jagged_peaks snowy_beach snowy_plains "
+    "snowy_slopes snowy_taiga".split())
+
+GEAR_SUFFIXES = ("_sword", "_axe", "_pickaxe", "_shovel", "_hoe", "_spear")
+GEAR_ITEMS = {"bow", "crossbow", "trident", "mace", "shield", "fishing_rod", "shears", "flint_and_steel", "brush", "spyglass"}
+ARMOUR_SUFFIXES = ("_helmet", "_chestplate", "_leggings", "_boots")
+
+
+def is_valuable(item_id: str) -> bool:
+    """Tools, weapons and armour: things a player would want back right away if Steve picked them up."""
+    return item_id.endswith(GEAR_SUFFIXES + ARMOUR_SUFFIXES) or item_id in GEAR_ITEMS
+
+
+@dataclass(frozen=True)
+class Slot:
+    slot: int  # 0-8 hotbar, 9-35 main inventory (same numbers as container.N)
+    item: str
+    count: int
+    special: bool  # has components: damage, enchantments, a custom name...
+
+
+FED = 18  # Minecraft players heal on their own at 18+ food
+
+# Where Steve lands when he teleports to a player (local coords: ^left ^up ^forward): behind,
+# beside, further behind, then in front.
+NEXT_TO = ("^ ^ ^-2", "^2 ^ ^", "^-2 ^ ^", "^ ^ ^-3", "^ ^ ^2")
+# Feet and head in air/grass/water (not lava or fire), standing on something solid.
+ROOM_TO_STAND = ("if block ~ ~ ~ #minecraft:replaceable unless block ~ ~ ~ minecraft:lava unless block ~ ~ ~ #minecraft:fire "
+                 "if block ~ ~1 ~ #minecraft:replaceable unless block ~ ~1 ~ minecraft:lava "
+                 "unless block ~ ~-1 ~ #minecraft:replaceable")
+
+DIMENSION_NAMES = {"overworld": "the Overworld", "the_nether": "the Nether", "the_end": "the End"}
+
+
+class CommandRunner(Protocol):
+    async def command(self, command: str) -> str: ...
+
+
+@dataclass(frozen=True)
+class Found:
+    x: int
+    z: int
+    distance: int
+
+
+# ---- parsing (pure, unit-tested against real 26.3 output) ----
+
+def parse_list(output: str) -> list[str]:
+    _, _, names = output.partition(":")
+    return [n.strip() for n in names.split(",") if n.strip()]
+
+
+def parse_pos(output: str) -> tuple[float, float, float] | None:
+    m = re.search(r"\[(-?[\d.]+)d, (-?[\d.]+)d, (-?[\d.]+)d\]", output)
+    return (float(m[1]), float(m[2]), float(m[3])) if m else None
+
+
+def parse_dimension(output: str) -> str | None:
+    m = re.search(r'"minecraft:(\w+)"', output)
+    return m[1] if m else None
+
+
+def _top_level_dicts(snbt: str) -> list[str]:
+    """Split an SNBT value into its top-level {...} items, with any nested {...} removed.
+
+    Worn or enchanted items carry nested data ({components: {"minecraft:damage": 50}, ...});
+    a flat regex skipped those items entirely, which hid players' tools and weapons.
+    """
+    items, depth, start, keep = [], 0, 0, []
+    for i, ch in enumerate(snbt):
+        if ch == "{":
+            depth += 1
+            if depth == 1:
+                start, keep = i, []
+            elif depth == 2:
+                keep.append(snbt[start:i])
+        elif ch == "}" and depth:
+            depth -= 1
+            if depth == 1:
+                start = i + 1
+            elif depth == 0:
+                keep.append(snbt[start:i + 1])
+                items.append("".join(keep))
+    return items
+
+
+def _item_id(snbt_item: str) -> str | None:
+    m = re.search(r'\bid: "minecraft:(\w+)"', snbt_item)
+    return m[1] if m else None
+
+
+def parse_inventory(output: str) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for item in _top_level_dicts(output):
+        item_id = _item_id(item)
+        count = re.search(r"\bcount: (\d+)", item)
+        if item_id:
+            counts[item_id] = counts.get(item_id, 0) + (int(count[1]) if count else 1)
+    return counts
+
+
+def parse_slots(output: str) -> list[Slot]:
+    slots = []
+    for item in _top_level_dicts(output):
+        item_id, slot = _item_id(item), re.search(r"\bSlot: (\d+)b", item)
+        count = re.search(r"\bcount: (\d+)", item)
+        if item_id and slot:
+            slots.append(Slot(int(slot[1]), item_id, int(count[1]) if count else 1, "components:" in item))
+    return slots
+
+
+def parse_held(output: str) -> str | None:
+    """`data get entity P SelectedItem` -> item id, or None for an empty hand."""
+    items = _top_level_dicts(output)
+    return _item_id(items[0]) if items else None
+
+
+def parse_equipment(output: str) -> dict[str, str]:
+    """`data get entity P equipment` -> {"head": "iron_helmet", "offhand": "shield", ...}."""
+    _, _, body = output.partition("{")
+    slots: dict[str, str] = {}
+    for m in re.finditer(r"(\w+): \{", body):
+        prefix = body[: m.start()]
+        if prefix.count("{") == prefix.count("}"):  # a top-level slot key, not one nested in components
+            item = _top_level_dicts(body[m.end() - 1:])
+            if item and (item_id := _item_id(item[0])):
+                slots[m[1]] = item_id
+    return slots
+
+
+def parse_locate(output: str) -> Found | None:
+    """'The nearest ... is at [x, y|~, z] (N blocks away)'. Empty output means nothing found."""
+    m = re.search(r"is at \[(-?\d+), (?:-?\d+|~), (-?\d+)\] \((\d+) blocks away\)", output)
+    return Found(int(m[1]), int(m[2]), int(m[3])) if m else None
+
+
+def parse_health(output: str) -> float | None:
+    """'Sam has the following entity data: 20.0f' -> 20.0"""
+    m = re.search(r"data: (-?[\d.]+)f", output)
+    return float(m[1]) if m else None
+
+
+def parse_death(output: str) -> tuple[str, int, int, int] | None:
+    """'{pos: [I; -110, 66, -686], dimension: "minecraft:overworld"}' -> ("overworld", -110, 66, -686)"""
+    pos = re.search(r"pos: \[I; (-?\d+), (-?\d+), (-?\d+)\]", output)
+    dim = re.search(r'dimension: "minecraft:(\w+)"', output)
+    return (dim[1], int(pos[1]), int(pos[2]), int(pos[3])) if pos and dim else None
+
+
+def parse_score(output: str) -> int | None:
+    """'Sam has 3 [q_zombie]' -> 3. 'Can't get value ... none is set' -> None (counts as 0)."""
+    m = re.search(r" has (-?\d+) \[", output)
+    return int(m[1]) if m else None
+
+
+def sleep_percentage(humans: int) -> int:
+    """players_sleeping_percentage so that all humans asleep skips the night while Steve is awake.
+
+    The server needs max(1, ceil(players * pct / 100)) sleepers. With Steve online there are
+    humans + 1 players, and floor(100 * h / (h + 1)) makes that exactly h. With Steve offline
+    the same value still needs everyone for up to 9 humans; from 10 it can let one stay awake,
+    so the brain resets the rule to 100 when Steve's body disconnects.
+    """
+    return 100 if humans <= 0 else (100 * humans) // (humans + 1)
+
+
+def compass(dx: float, dz: float) -> str:
+    """Compass direction for a move of (dx, dz). In Minecraft, north is -Z and east is +X."""
+    if abs(dx) < 1 and abs(dz) < 1:
+        return "right here"
+    angle = math.degrees(math.atan2(dx, -dz)) % 360  # 0 = north, 90 = east
+    names = ["north", "north-east", "east", "south-east", "south", "south-west", "west", "north-west"]
+    return names[round(angle / 45) % 8]
+
+
+# ---- time and weather (a Minecraft day is 24000 ticks, 20 real minutes) ----
+
+TICKS_PER_MINUTE = 1200
+DARK = 13000  # monsters start spawning
+MORNING = 23000  # sunrise; they stop
+BEDS_FROM = 12542  # beds work from here (or any time in a thunderstorm)
+WALK_PER_MINUTE = 250  # blocks a player walks in a real minute (sprinting: about 330)
+
+
+def _minutes(ticks: int) -> str:
+    minutes = round(ticks / TICKS_PER_MINUTE)
+    return "less than a minute" if minutes < 1 else f"about {minutes} minute{'s' if minutes > 1 else ''}"
+
+
+def describe_sky(time_of_day: int, raining: bool, thunder: bool, biome: str | None = None) -> str:
+    """What it's like outside, in facts Steve can use: the time of day, how long until dark or
+    morning (in real minutes), whether beds work, and the weather where the player is."""
+    t = time_of_day % 24000
+    night = DARK <= t < MORNING
+    if t >= MORNING or t < 1000:
+        phase = "early morning, the sun is coming up"
+    elif t < 6000:
+        phase = "morning"
+    elif t < 7000:
+        phase = "around noon"
+    elif t < 11000:
+        phase = "afternoon"
+    elif t < 12000:
+        phase = "late afternoon, the sun sets soon"
+    elif t < DARK:
+        phase = "sunset, it's getting dark"
+    elif t < 18000:
+        phase = "night"
+    elif t < 19000:
+        phase = "midnight"
+    else:
+        phase = "late night"
+    parts = [f"It's {phase}"]
+    if night:
+        parts.append(f"monsters are out; morning comes in {_minutes(MORNING - t)}")
+    else:
+        left = DARK - t if t < DARK else DARK + 24000 - t
+        parts.append(f"{_minutes(left)} of daylight left before it gets dark "
+                     f"(enough to walk about {round(left / TICKS_PER_MINUTE * WALK_PER_MINUTE / 50) * 50} blocks)")
+    if thunder:
+        parts.append("there's a thunderstorm, so monsters can come out even in daytime and lightning can strike")
+    elif raining and biome in SNOWY_BIOMES:
+        parts.append("it's snowing")
+    elif raining and biome in DRY_BIOMES:
+        parts.append("it's dry here, though it's raining in other places")
+    elif raining:
+        parts.append("it's raining, so it's grey, not sunny" if not night else "it's raining")
+    else:
+        parts.append("the sky is clear")
+    if night and t >= BEDS_FROM or thunder or BEDS_FROM <= t < DARK:
+        parts.append("beds work now, so sleeping skips to morning")
+    return ". ".join(p[0].upper() + p[1:] for p in parts) + ". (Times are real minutes; a whole Minecraft day is 20.)"
+
+
+# ---- queries ----
+
+class Game:
+    def __init__(self, rcon: CommandRunner, bot_name: str):
+        self._rcon = rcon
+        self._bot = bot_name
+
+    async def online(self) -> list[str]:
+        return parse_list(await self._rcon.command("list"))
+
+    async def check_player(self, name: str) -> str | None:
+        """The online player's exact name, or None. Guards every command that takes a name."""
+        if not NAME_RE.match(name):
+            return None
+        return next((p for p in await self.online() if p.lower() == name.lower()), None)
+
+    async def position(self, player: str) -> tuple[float, float, float] | None:
+        return parse_pos(await self._rcon.command(f"data get entity {player} Pos"))
+
+    async def dimension(self, player: str) -> str | None:
+        return parse_dimension(await self._rcon.command(f"data get entity {player} Dimension"))
+
+    async def inventory(self, player: str) -> dict[str, int]:
+        return parse_inventory(await self._rcon.command(f"data get entity {player} Inventory"))
+
+    async def held(self, player: str) -> str | None:
+        return parse_held(await self._rcon.command(f"data get entity {player} SelectedItem"))
+
+    async def equipment(self, player: str) -> dict[str, str]:
+        return parse_equipment(await self._rcon.command(f"data get entity {player} equipment"))
+
+    async def set_sleep_percentage(self, percent: int) -> None:
+        await self._rcon.command(f"gamerule players_sleeping_percentage {int(percent)}")
+
+    async def locate_structure(self, player: str, structure: str) -> Found | None:
+        target, _ = STRUCTURES[structure]
+        return parse_locate(await self._rcon.command(f"execute at {player} run locate structure {target}"))
+
+    async def locate_biome(self, player: str, biome: str) -> Found | None:
+        return parse_locate(await self._rcon.command(f"execute at {player} run locate biome minecraft:{biome}"))
+
+    async def teleport_bot_to(self, player: str) -> None:
+        """Teleport Steve next to the player, facing them: never right on top of them (their camera
+        ends up inside his head). Tries spots behind and beside them with room to stand; falls back
+        to their exact spot only when there's no room anywhere (a 1-wide tunnel)."""
+        for spot in NEXT_TO:
+            for dy in (0, 1, -1):
+                at = f"execute at {player} rotated ~ 0 positioned {spot} positioned ~ ~{dy} ~ align xz positioned ~0.5 ~ ~0.5"
+                if "passed" in await self._rcon.command(f"{at} {ROOM_TO_STAND}"):
+                    await self._rcon.command(f"{at} run tp {self._bot} ~ ~ ~ facing entity {player} eyes")
+                    return
+        await self._rcon.command(f"tp {self._bot} {player}")
+
+    async def protect_bot(self) -> None:
+        """Resistance V makes Steve immune to mobs, falls and lava (not the void). Starvation gets
+        through it (he was found at 5 hearts with an empty food bar), so Saturation keeps him fed.
+        Hidden particles."""
+        await self._rcon.command(f"effect give {self._bot} minecraft:resistance infinite 4 true")
+        await self._rcon.command(f"effect give {self._bot} minecraft:saturation infinite 0 true")
+        await self._rcon.command(f"effect give {self._bot} minecraft:fire_resistance infinite 0 true")
+
+    # ---- challenges ----
+
+    async def ensure_objective(self, name: str, criterion: str) -> None:
+        """Create a scoreboard objective unless it exists ('already exists' is fine)."""
+        assert ID_RE.match(name) and re.match(r"^[a-z0-9_.:]+$", criterion)
+        await self._rcon.command(f"scoreboard objectives add {name} {criterion}")
+
+    async def score(self, player: str, objective: str) -> int:
+        assert ID_RE.match(objective)
+        return parse_score(await self._rcon.command(f"scoreboard players get {player} {objective}")) or 0
+
+    async def in_biome(self, player: str, biome: str) -> bool:
+        assert biome in BIOMES
+        out = await self._rcon.command(f"execute at {player} if biome ~ ~ ~ minecraft:{biome}")
+        return "passed" in out
+
+    async def biome(self, player: str, guess: str | None = None) -> str | None:
+        """The biome the player stands in. Tries `guess` (usually the last one) first: one RCON call
+        while they stay put, a scan of every biome (well under a second) when they've moved on."""
+        for biome in ([guess] if guess in ALL_BIOMES else []) + [b for b in ALL_BIOMES if b != guess]:
+            if "passed" in await self._rcon.command(f"execute at {player} if biome ~ ~ ~ minecraft:{biome}"):
+                return biome
+        return None
+
+    async def bot_where(self) -> tuple[str | None, tuple[float, float, float] | None]:
+        """Steve's own dimension and position."""
+        return await self.dimension(self._bot), await self.position(self._bot)
+
+    async def keep_inventory(self) -> bool:
+        """'Gamerule keep_inventory is currently set to: false'"""
+        return (await self._rcon.command("gamerule keep_inventory")).strip().lower().endswith("true")
+
+    async def health(self, player: str) -> float | None:
+        return parse_health(await self._rcon.command(f"data get entity {player} Health"))
+
+    async def last_death(self, player: str) -> tuple[str, int, int, int] | None:
+        return parse_death(await self._rcon.command(f"data get entity {player} LastDeathLocation"))
+
+    async def give(self, player: str, item: str, count: int) -> bool:
+        assert ID_RE.match(item)
+        return (await self._rcon.command(f"give {player} minecraft:{item} {int(count)}")).startswith("Gave")
+
+    # ---- giving back what Steve picked up ----
+
+    async def bot_items(self) -> list[Slot]:
+        return parse_slots(await self._rcon.command(f"data get entity {self._bot} Inventory"))
+
+    async def bot_selected_slot(self) -> int | None:
+        m = re.search(r"data: (\d+)", await self._rcon.command(f"data get entity {self._bot} SelectedItemSlot"))
+        return int(m[1]) if m else None
+
+    async def free_slots(self, player: str) -> list[int]:
+        used = {s.slot for s in parse_slots(await self._rcon.command(f"data get entity {player} Inventory"))}
+        return [n for n in range(36) if n not in used]
+
+    async def move_from_bot(self, player: str, from_slot: int, to_slot: int) -> bool:
+        """Copy Steve's item into an empty slot of the player's (keeping damage and enchantments,
+        which /give would lose), then empty Steve's slot."""
+        assert 0 <= from_slot < 36 and 0 <= to_slot < 36
+        copied = await self._rcon.command(
+            f"item replace entity {player} container.{to_slot} from entity {self._bot} container.{from_slot}")
+        if not copied.startswith("Replaced"):
+            return False
+        await self._rcon.command(f"item replace entity {self._bot} container.{from_slot} with minecraft:air")
+        return True
+
+    @property
+    def bot_name(self) -> str:
+        return self._bot
+
+    async def hmm(self) -> None:
+        """A villager's thoughtful "hrmm" from where Steve stands (heard within about 16 blocks)."""
+        await self._rcon.command(f"execute at {self._bot} run playsound minecraft:entity.villager.ambient "
+                                 "neutral @a ~ ~ ~ 1 1")
+
+    async def feed_bot(self) -> bool:
+        """Steve snacks from his secret stash: when he's below 18 food (where natural healing stops),
+        a moment of Saturation fills him up without touching anyone's items. True if he ate."""
+        m = re.search(r"data: (\d+)", await self._rcon.command(f"data get entity {self._bot} foodLevel"))
+        if not m or int(m[1]) >= FED:
+            return False
+        await self._rcon.command(f"effect give {self._bot} minecraft:saturation 1 0 true")
+        return True
+
+    async def give_bot_once(self, item: str) -> None:
+        """Give Steve one of this item unless he already has one somewhere (never overwrites a slot)."""
+        assert ID_RE.match(item)
+        if not any(s.item == item for s in await self.bot_items()):
+            await self._rcon.command(f"give {self._bot} minecraft:{item}")
+
+    async def clear_bot(self, item: str) -> None:
+        assert ID_RE.match(item)
+        await self._rcon.command(f"clear {self._bot} minecraft:{item}")
+
+    async def equip_bot(self, slot: str, item: str) -> None:
+        assert SLOT_RE.match(slot) and ID_RE.match(item)
+        await self._rcon.command(f"item replace entity {self._bot} {slot} with minecraft:{item}")

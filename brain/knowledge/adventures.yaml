@@ -1,0 +1,135 @@
+# Steve's adventures: short story chains of 3 steps for a party of players.
+# Anyone in the party can start one, invite friends ("Steve, add Sam to our adventure") and
+# everyone's progress counts:
+#   defeat and fish  the party's counts add up (since the step began)
+#   collect          one member holding the items is enough
+#   biome, structure one member getting there is enough
+#
+# Each step is either an existing challenge from quests.yaml (`challenge: key`, optionally with
+# a different `title`, `goal` or `tip`) or written out in full with the same fields as a challenge.
+# `story` is posted word for word when the step begins, so keep it short (under 160 characters)
+# and kid-friendly. A travel step that can't be found within 2000 blocks is skipped.
+#
+# The finishing reward is one item from `rewards` for everyone in the party, at most one rewarded
+# adventure per player per day (separate from the daily challenge rewards).
+
+adventures:
+  lost_villager:
+    title: The Lost Villager
+    intro: A little villager named Pip wandered off chasing a butterfly and can't find home!
+    outro: Pip is home safe, and the whole village is cheering your name!
+    steps:
+      - challenge: village
+        title: find the nearest village
+        story: Pip says home has houses, a bell and lots of hay. Let's find a village!
+      - challenge: bread
+        title: bake 5 bread for Pip's family
+        story: Pip's family is super hungry after searching all day. Bake them some bread!
+      - challenge: zombies
+        title: defeat 3 zombies
+        goal: 3
+        story: Uh oh, zombies are sneaking toward the village at night. Protect Pip's home!
+
+  camp_out:
+    title: Camp Under the Stars
+    intro: Tonight we're camping out like real explorers!
+    outro: Best campsite ever! Sweet dreams under the stars, adventurers!
+    steps:
+      - challenge: logs
+        story: Every great camp needs a cabin. Chop some wood first!
+      - challenge: wool
+        story: Now for something soft and cosy. Find some sheep for wool!
+      - kind: collect
+        title: craft a bed
+        suffix: _bed
+        goal: 1
+        tip: 3 wool on top of 3 planks on a crafting table.
+        story: Time to make the comfiest bed in all of Minecraft!
+
+  fishing_trip:
+    title: The Great Fishing Trip
+    intro: Grab your gear, we're going on the biggest fishing trip ever!
+    outro: What a catch! You're the champion anglers of the whole world!
+    steps:
+      - challenge: string
+        title: collect 2 string for fishing rods
+        goal: 2
+        story: First we need fishing line. Spiders and cobwebs have the best string!
+      - challenge: fishing
+        title: catch 5 fish
+        goal: 5
+        story: To the water! Cast your line and wait for the bobber to dip.
+      - kind: collect
+        title: cook 3 fish
+        items: [cooked_cod, cooked_salmon]
+        goal: 3
+        tip: Put raw cod or salmon in a furnace or on a campfire.
+        story: Fish fry time! Cook up a tasty feast for everyone.
+
+  miners_map:
+    title: The Miner's Map
+    intro: Steve found an old miner's map. It says treasure is hidden underground!
+    outro: You did it! A true miner's pickaxe, just like the map promised!
+    steps:
+      - challenge: coal
+        title: collect 8 coal
+        goal: 8
+        story: The map says the first clue is black rocks on the cliffs. Coal!
+      - challenge: iron
+        title: collect 6 iron ingots
+        goal: 6
+        story: Deeper down there's shiny orange-speckled stone. Mine iron and smelt it!
+      - kind: collect
+        title: craft an iron pickaxe
+        items: [iron_pickaxe]
+        goal: 1
+        tip: 3 iron ingots across the top and 2 sticks down the middle.
+        story: The last clue! Make the miner's legendary tool, the iron pickaxe!
+
+  explorers_quest:
+    title: The Explorer's Quest
+    intro: Steve wants to see the world and make a map of everything we find!
+    outro: The map is complete! You're official explorers of the Overworld!
+    steps:
+      - challenge: far_biome
+        story: Let's start somewhere new and amazing. Explore a land we haven't seen!
+      - kind: structure
+        title: find a ruined portal
+        target: ruined_portal
+        tip: Look for crumbly purple and black stone. There's often a chest nearby!
+        story: Explorers say there are broken portals out there. Let's find one!
+      - kind: collect
+        title: collect 3 gold ingots
+        items: [gold_ingot]
+        goal: 3
+        tip: Ruined portal chests often have gold; you can also mine and smelt gold ore.
+        story: Every explorer needs treasure. Find some shiny gold!
+
+  night_watch:
+    title: The Night Watch
+    intro: Monsters keep bothering the farm animals. Time for the Night Watch!
+    outro: The animals are safe and sound. You're the bravest guards around!
+    steps:
+      - challenge: zombies
+        title: defeat 3 zombies
+        goal: 3
+        story: When the sun goes down, the zombies come out. Ready your swords!
+      - challenge: skeletons
+        title: defeat 2 skeletons
+        goal: 2
+        story: Skeletons are shooting arrows at the sheep! Stop them!
+      - kind: collect
+        title: collect 4 bones
+        items: [bone]
+        goal: 4
+        tip: Skeletons drop bones. Bones make bone meal for the farm!
+        story: Last job, guards! Collect bones to make bone meal and help the farm grow.
+
+# One is picked when an adventure is finished; everyone in the party gets it.
+rewards:
+  - {item: diamond, count: 2}
+  - {item: golden_apple, count: 2}
+  - {item: emerald, count: 6}
+  - {item: name_tag, count: 1}
+  - {item: experience_bottle, count: 10}
+  - {item: saddle, count: 1}

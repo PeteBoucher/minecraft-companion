@@ -1,0 +1,163 @@
+# Where things come from, for Steve's hints. Java Edition, 1.18+ world generation
+# (still true on 26.3). Steve only rephrases these facts, so keep them correct.
+# Keys are what the model passes; `names` are other words players use.
+
+diamond:
+  names: [diamonds]
+  where: Deep underground, Y -64 to 16. Most common near the bottom, around Y -59 (deepslate layers). Branch-mine at Y -58 to -59, or look along cave walls near lava pools.
+  tool: Iron pickaxe or better.
+  extra: Also in chests in villages, shipwrecks, buried treasure, desert and jungle temples, and ancient cities.
+
+iron:
+  names: [iron ingot, raw iron, iron ore]
+  where: Very common. Lots between Y -24 and 56 (best around Y 15), and big veins high up in mountains (around Y 230).
+  tool: Stone pickaxe or better. Smelt raw iron in a furnace.
+  extra: Iron golems in villages drop iron ingots.
+
+coal:
+  names: [coal ore]
+  where: Common in stone everywhere from Y 0 upward; most around Y 96, and easy to spot on cliffs and cave walls.
+  tool: Any pickaxe.
+  extra: No coal? Smelt logs into charcoal; it works the same for torches and fuel.
+
+copper:
+  names: [copper ingot, raw copper, copper ore]
+  where: Y -16 to 112, most around Y 48. Dripstone caves have extra-large copper veins.
+  tool: Stone pickaxe or better.
+
+gold:
+  names: [gold ingot, raw gold, gold ore]
+  where: Y -64 to 32, most around Y -16. Badlands biomes have lots more gold, even near the surface. In the Nether, nether gold ore drops gold nuggets.
+  tool: Iron pickaxe or better (any pickaxe for nether gold ore).
+
+redstone:
+  names: [redstone dust, redstone ore]
+  where: Deep down, Y -64 to 15; more the deeper you go.
+  tool: Iron pickaxe or better.
+  extra: Witches sometimes drop it; trial chamber and ancient city chests too.
+
+lapis:
+  names: [lapis lazuli, lapis ore]
+  where: Y -64 to 64, most around Y 0.
+  tool: Stone pickaxe or better.
+  extra: Needed for enchanting.
+
+emerald:
+  names: [emeralds, emerald ore]
+  where: Only in mountain biomes (like meadows and peaks), most common high up around Y 230.
+  tool: Iron pickaxe or better.
+  extra: The easy way is trading with villagers.
+
+ancient_debris:
+  names: [netherite scrap, ancient debris]
+  where: Only in the Nether, Y 8 to 119, most around Y 15. Very rare.
+  tool: Diamond pickaxe or better.
+  extra: It doesn't burn and survives explosions, so mining with beds or TNT at Y 15 is a classic trick (beds explode in the Nether, stay safe!). Bastion remnant chests can also have it.
+
+netherite:
+  names: [netherite ingot]
+  where: Craft 4 netherite scrap plus 4 gold ingots into 1 netherite ingot. Scrap comes from smelting ancient debris.
+  extra: Upgrade diamond gear with a netherite upgrade smithing template (found in bastion remnants) at a smithing table.
+
+obsidian:
+  names: []
+  where: Made where flowing water touches a lava source block. Common next to lava pools deep underground and at ruined portals.
+  tool: Diamond pickaxe or better.
+
+nether_quartz:
+  names: [quartz]
+  where: Nether quartz ore is all over the Nether.
+  tool: Any pickaxe.
+
+glowstone:
+  names: [glowstone dust]
+  where: Hanging from the ceiling of the Nether.
+  extra: Witches sometimes drop glowstone dust.
+
+blaze_rod:
+  names: [blaze rods]
+  where: Dropped by blazes, which spawn in Nether fortresses near blaze spawners.
+  extra: Needed for brewing stands and eyes of ender.
+
+ender_pearl:
+  names: [ender pearls]
+  where: Dropped by endermen (tall black mobs; don't look them in the eyes!). They're common in warped forests in the Nether.
+  extra: Cleric villagers sell them too.
+
+eye_of_ender:
+  names: [eyes of ender]
+  where: Craft from an ender pearl plus blaze powder. Throw one and it flies toward the nearest stronghold.
+
+string:
+  names: []
+  where: Spiders drop it. Break cobwebs (in mineshafts) with a sword to get string.
+
+slime_ball:
+  names: [slimeballs, slime]
+  where: Slimes spawn in swamps at night and deep underground in special slime chunks.
+
+gunpowder:
+  names: []
+  where: Dropped by creepers, ghasts and witches.
+
+bone:
+  names: [bones, bone meal]
+  where: Skeletons drop bones. Craft a bone into bone meal.
+
+leather:
+  names: []
+  where: Cows drop it (also horses, donkeys, llamas and mooshrooms).
+
+wool:
+  names: []
+  where: Shear sheep (or defeat them). Shears are 2 iron ingots.
+
+feather:
+  names: [feathers]
+  where: Chickens and other birds drop them.
+
+sugar_cane:
+  names: [sugar, paper]
+  where: Grows next to water, on beaches, rivers and swamps.
+  extra: 3 sugar cane make 3 paper; books need paper and leather.
+
+sand:
+  names: [glass]
+  where: Deserts, beaches and riverbeds. Smelt sand into glass.
+
+clay:
+  names: [clay ball]
+  where: Bottoms of rivers, lakes and swamps, and in lush caves.
+
+amethyst:
+  names: [amethyst shard, geode]
+  where: Inside amethyst geodes, round shells of smooth basalt and calcite hidden underground.
+
+honey:
+  names: [honeycomb, bees]
+  where: Bee nests in flower forests, plains and meadows. Put a campfire under the nest so the bees stay calm.
+
+trial_key:
+  names: [trial keys, ominous trial key, breeze rod, mace]
+  where: Trial chambers, underground rooms full of copper and tuff. Trial spawners drop trial keys; breezes drop breeze rods.
+  extra: A breeze rod plus a heavy core (from ominous vaults) crafts a mace.
+
+wood:
+  names: [logs, planks, sticks]
+  where: Punch or chop any tree. Each log makes 4 planks; 2 planks make 4 sticks.
+
+wheat:
+  names: [wheat seeds, seeds, hay, hay bale]
+  where: Break tall grass for wheat seeds, plant them on farmland (hoe the dirt) next to water, and harvest when the crop turns golden. Villages have wheat farms, and hay bales break back into 9 wheat.
+  extra: 3 wheat in a row on a crafting table makes bread.
+
+brush:
+  names: [brushes, archaeology]
+  where: Craft 1 feather, 1 copper ingot and 1 stick stacked in a column on a crafting table.
+  extra: Hold right-click on suspicious sand or gravel to brush it; the hidden item pops out. Breaking those blocks any other way destroys the treasure.
+
+suspicious_gravel:
+  names: [suspicious sand, suspicious block, pottery sherd, pottery sherds, sherd, sherds, artifacts, ancient ruins]
+  where: Trail ruins (buried ruins in taiga, jungle and birch forests, look for terracotta and mud bricks poking out), cold and warm ocean ruins, desert temples and desert wells. It looks like gravel or sand with little specks.
+  tool: A brush. Breaking it with a shovel or your hand destroys what's inside.
+  extra: Brushing finds pottery sherds (decorate a pot with 4 of them), armor trim templates, emeralds and other old treasures. Trail ruins have the rarest sherds.

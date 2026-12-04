@@ -1,0 +1,209 @@
+# Steve's challenges. The brain picks one at random for the size the player asks for
+# (quick: one short session; long: a real adventure), skipping ones they've already done
+# lately or (for collect) already have the items for. Progress is checked over RCON.
+#
+# kinds:
+#   collect   have `goal` of the items in the inventory (`items` ids and/or any id ending in `suffix`)
+#   defeat    defeat `goal` of `mob` after the challenge starts (scoreboard)
+#   fish      catch `goal` fish after the challenge starts (scoreboard)
+#   biome     stand in one of `targets` (biome keys from brain/game.py BIOMES), nearest one picked at start
+#   structure get close to the nearest `target` (structure key from brain/game.py STRUCTURES)
+#
+# look_for: blocks and mobs Steve scouts for while he's with the player; he calls out the
+# nearest one and walks over to it. Blocks only count if they're open to air (no x-ray hints).
+# made_from: for things you craft or smelt, the ingredients (`items`) and how many go into each
+# one (`each`). Once the player holds enough, Steve stops scouting and reminds them how to finish.
+#
+# Players keep what they collect; the reward is a bonus. Keep everything kid-friendly.
+
+challenges:
+  logs:
+    size: quick
+    kind: collect
+    title: collect 16 logs (any kind of wood)
+    suffix: _log
+    goal: 16
+    tip: Chop any tree; each log makes 4 planks.
+    look_for:
+      blocks: [oak_log, birch_log, spruce_log, jungle_log, acacia_log, dark_oak_log, mangrove_log, cherry_log, pale_oak_log]
+  wool:
+    size: quick
+    kind: collect
+    title: collect 3 wool (any colour)
+    suffix: _wool
+    goal: 3
+    tip: Shear sheep with shears, or find them in villages.
+    look_for:
+      mobs: [sheep]
+  coal:
+    size: quick
+    kind: collect
+    title: collect 12 coal
+    items: [coal]
+    goal: 12
+    tip: Coal ore is easy to spot on cliffs and cave walls.
+    look_for:
+      blocks: [coal_ore, deepslate_coal_ore]
+  string:
+    size: quick
+    kind: collect
+    title: collect 6 string
+    items: [string]
+    goal: 6
+    tip: Spiders drop string, and cobwebs in mineshafts give string when broken with a sword.
+    look_for:
+      mobs: [spider, cave_spider]
+      blocks: [cobweb]
+  bucket:
+    size: quick
+    kind: collect
+    title: craft a bucket
+    items: [bucket]
+    goal: 1
+    tip: 3 iron ingots in a V shape on a crafting table.
+    made_from: {items: [iron_ingot, raw_iron], each: 3}
+    look_for:
+      blocks: [iron_ore, deepslate_iron_ore]
+  shield:
+    size: quick
+    kind: collect
+    title: craft a shield
+    items: [shield]
+    goal: 1
+    tip: 1 iron ingot and 6 planks in a Y shape.
+    made_from: {items: [iron_ingot, raw_iron], each: 1}
+    look_for:
+      blocks: [iron_ore, deepslate_iron_ore]
+  bread:
+    size: quick
+    kind: collect
+    title: bake 5 bread
+    items: [bread]
+    goal: 5
+    tip: 3 wheat in a row makes bread; grow wheat from seeds next to water.
+    made_from: {items: [wheat], each: 3}
+    look_for:
+      blocks: [wheat, hay_block]
+  zombies:
+    size: quick
+    kind: defeat
+    title: defeat 5 zombies
+    mob: zombie
+    goal: 5
+    tip: They come out at night; a sword and a shield help a lot.
+    look_for:
+      mobs: [zombie]
+  skeletons:
+    size: quick
+    kind: defeat
+    title: defeat 3 skeletons
+    mob: skeleton
+    goal: 3
+    tip: Hide behind trees or a shield to dodge the arrows, then rush in.
+    look_for:
+      mobs: [skeleton]
+  fishing:
+    size: quick
+    kind: fish
+    title: catch 3 fish
+    goal: 3
+    tip: A fishing rod is 3 sticks and 2 string; cast it into any water and wait for the bobber to dip.
+
+  iron:
+    size: long
+    kind: collect
+    title: collect 20 iron ingots
+    items: [iron_ingot]
+    goal: 20
+    tip: Iron ore is common around Y 15; smelt raw iron in a furnace.
+    made_from: {items: [raw_iron], each: 1}
+    look_for:
+      blocks: [iron_ore, deepslate_iron_ore]
+  diamonds:
+    size: long
+    kind: collect
+    title: find 3 diamonds
+    items: [diamond]
+    goal: 3
+    tip: Dig down to around Y -59 with an iron pickaxe and branch-mine.
+    look_for:
+      blocks: [diamond_ore, deepslate_diamond_ore]
+  obsidian:
+    size: long
+    kind: collect
+    title: collect 10 obsidian
+    items: [obsidian]
+    goal: 10
+    tip: Pour water on still lava, then mine it with a diamond pickaxe.
+    look_for:
+      blocks: [obsidian]
+  ender_pearls:
+    size: long
+    kind: collect
+    title: collect 2 ender pearls
+    items: [ender_pearl]
+    goal: 2
+    tip: Endermen drop them; don't look them in the eyes, and fight them under a 2-block-high roof.
+    look_for:
+      mobs: [enderman]
+  blaze_rods:
+    size: long
+    kind: collect
+    title: bring back 2 blaze rods from the Nether
+    items: [blaze_rod]
+    goal: 2
+    tip: Blazes live in Nether fortresses; bring fire protection and a bow.
+    look_for:
+      mobs: [blaze]
+  creepers:
+    size: long
+    kind: defeat
+    title: defeat 3 creepers
+    mob: creeper
+    goal: 3
+    tip: Hit and step back before they hiss, or use a bow.
+    look_for:
+      mobs: [creeper]
+  village:
+    size: long
+    kind: structure
+    title: visit the nearest village
+    target: village
+    tip: Villages are on plains, deserts, savannas, taigas and snowy plains.
+  trial_chambers:
+    size: long
+    kind: structure
+    title: find a trial chamber
+    target: trial_chambers
+    tip: They're underground, built from copper and tuff; dig down when you're close.
+  far_biome:
+    size: long
+    kind: biome
+    title: explore a new land
+    targets: [cherry_grove, mushroom_fields, jungle, desert, badlands, ice_spikes, flower_forest]
+    tip: Pack food and a bed for the journey.
+
+# One is picked at random when a challenge is completed.
+rewards:
+  quick:
+    - {item: bread, count: 6}
+    - {item: torch, count: 16}
+    - {item: iron_ingot, count: 3}
+    - {item: cooked_beef, count: 4}
+    - {item: arrow, count: 12}
+  long:
+    - {item: diamond, count: 1}
+    - {item: golden_apple, count: 1}
+    - {item: gold_ingot, count: 5}
+    - {item: emerald, count: 3}
+    - {item: experience_bottle, count: 5}
+
+# Rewards are scarce: at most this many rewarded challenges per player per day.
+# Challenges done after that still count, just without a reward.
+daily_rewards: 3
+
+# Steve's gear after the 1st, 2nd and 3rd challenge anyone completes (slot: item).
+steve_gear:
+  - {armor.head: leather_helmet, armor.chest: leather_chestplate, weapon.mainhand: stone_sword}
+  - {armor.head: iron_helmet, armor.chest: iron_chestplate, armor.legs: iron_leggings, armor.feet: iron_boots, weapon.mainhand: iron_sword}
+  - {armor.head: diamond_helmet, armor.chest: diamond_chestplate, armor.legs: diamond_leggings, armor.feet: diamond_boots, weapon.mainhand: diamond_sword, weapon.offhand: shield}
