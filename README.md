@@ -1,6 +1,39 @@
 # Minecraft Companion (Steve)
 
-A local LLM plays Steve, a companion character on our Minecraft server. Design and roadmap: [PLAN.md](PLAN.md).
+I was playing Minecraft with my son and I wanted a way to make the most of our play time without pausing the action to check the wiki for recipes and lists of coordinates for places we'd discovered in our world. Minecraft Companion was what I came up with: an incarnation of Steve from the world of Minecraft, powered by a local LLM brain.
+
+He gives you hints and tips, helps you fight mobs, and can even make up story-based adventures for multiple players to follow.
+
+Design and roadmap: [PLAN.md](PLAN.md).
+
+![Steve answering "steve where are the ruins?" in a spruce forest: "head 41 blocks north-west, you'll see the gravel hiding treasure like a buried secret! Brush it carefully."](docs/steve-ruins.jpg)
+
+## Server requirements
+
+Steve joins as an ordinary player, so the server needs a little setup first. Back up the world before changing it.
+
+- **Minecraft Java Edition 26.3 on Fabric**, on the same machine as the brain, or at least with its RCON port and server jar reachable. Other versions may work but aren't tested.
+- **Mods:**
+  - [Fabric API](https://modrinth.com/mod/fabric-api).
+  - [ViaFabric](https://modrinth.com/mod/viafabric), [ViaVersion](https://modrinth.com/plugin/viaversion) and [ViaBackwards](https://modrinth.com/plugin/viabackwards): the bot speaks protocol 26.1, and these translate it to 26.3.
+  - Optional: [SkinRestorer](https://modrinth.com/mod/skinrestorer) to give Steve the classic Steve skin (see [Steve's skin](#steves-skin)).
+  - Optional: [Geyser](https://geysermc.org/) and [Floodgate](https://modrinth.com/mod/floodgate) so Bedrock players (tablets, consoles) can join. Steve handles Floodgate's `.Name` accounts.
+- **`server.properties`:**
+  - `enable-rcon=true`, an `rcon.password` (the same one as `RCON_PASSWORD` in `.env`) and `rcon.port=25575`. The brain does everything that isn't walking or chatting over RCON.
+  - `online-mode=false`, because the bot has no Microsoft account. This has consequences:
+    - Anyone could join under any name, so also set `white-list=true` and `enforce-whitelist=true`, run `whitelist add Steve` (and each player, with exact capitalisation), and don't forward the Java port (25565) to the internet. Bedrock players still sign in through Floodgate.
+    - Existing Java players get new UUIDs, so they arrive with empty inventories unless their player data is moved over first. See [PLAN.md](PLAN.md#offline-mode--consequences-and-mitigations).
+    - The alternative is to keep `online-mode=true` and give Steve his own Microsoft account.
+  - Optional: `broadcast-rcon-to-ops=false`. Otherwise ops see a grey "[Rcon: …]" line for every command the brain sends, including his "hrmm" sound.
+- **The server jar** for recipes: found under `~/Minecraft_server/versions/`, or set `SERVER_JAR` in `.env`.
+- **What the brain changes in the world, all over RCON:**
+  - It sets `players_sleeping_percentage` so Steve never blocks skipping the night, and puts it back to 100 when he leaves.
+  - It adds scoreboard objectives (`q_…`) to track challenge kills.
+  - It gives players their rewards.
+  - It teleports Steve and dresses him in the gear he's earned.
+  - It feeds him by giving him a moment of Saturation.
+- Steve doesn't need to be op.
+- `keep_inventory` can be on or off. When it's off, Steve gives directions back to a player's dropped things when they die.
 
 ## Run
 
@@ -46,7 +79,7 @@ In game, say something with "Steve" in it, or `/msg Steve ...`. Things Steve can
   - points out structures within ~100 blocks that someone hasn't been near yet: villages, temples, shipwrecks, ruined portals, outposts and more, with a warning for dangerous ones. Ones already mentioned are kept in `data/seen_structures.json`.
 
 Players and the names Steve uses for them: copy [brain/players.example.json](brain/players.example.json) to `brain/players.json` (git-ignored) and put in your players' account names (Bedrock ones keep Floodgate's leading dot), what Steve should call them, and anything he should know ("10 years old" keeps him kid-friendly). Without it Steve uses account names.
-The brain needs RCON (`RCON_PASSWORD` in `.env`); on every spawn it makes Steve immune to damage.
+The brain needs RCON (`RCON_PASSWORD` in `.env`). On every spawn it clears the infinite Resistance, Saturation and Fire Resistance older versions gave Steve, so he takes damage like a player.
 
 ## Test
 
@@ -68,7 +101,7 @@ In offline mode the game gives Steve a default skin picked from his offline UUID
 
 - **RCON: one packet per TCP read.** The server drops the connection if a second packet arrives in the same read, so `brain/rcon.py` only sends its end-of-response sentinel after the first response packet.
 - **Biomes come from RCON**, not the bot's chunks: through the Via mods mineflayer sees biome ids without names. `Game.biome` tests the last known biome with `execute if biome` and scans all 67 only when that fails.
-- **Steve starves through Resistance V**, so `protect_bot` also gives him Saturation.
+- **Status effects are saved with the player.** Infinite effects given over RCON survive relogs and restarts, so removing one from the code isn't enough: `make_bot_mortal` clears them.
 - **Mineflayer is pinned to a GitHub commit**, not a release. Minecraft 26.3 kicks clients that don't send `tick_end` each tick ("Invalid move player packet"); the fix (PrismarineJS/mineflayer#4137) isn't in a release yet. See issue #4189. Move back to a release once one includes it.
 - The bot speaks protocol 26.1; ViaFabric + ViaVersion + ViaBackwards on the server translate to 26.3.
 - **Offline-mode whitelist:** `whitelist add Name` stores the name as typed and offline UUIDs depend on exact case. Use the exact in-game capitalisation.

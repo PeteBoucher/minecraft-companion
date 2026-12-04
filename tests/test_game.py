@@ -160,3 +160,21 @@ def test_hmm_plays_a_villager_sound_at_steve():
     rcon = Rcon()
     asyncio.run(Game(rcon, "Steve").hmm())
     assert rcon.sent == ["execute at Steve run playsound minecraft:entity.villager.ambient neutral @a ~ ~ ~ 1 1"]
+
+
+def test_make_bot_mortal_clears_the_old_immunity():
+    import asyncio
+    from brain.game import Game
+
+    class Rcon:
+        def __init__(self):
+            self.sent = []
+
+        async def command(self, c):
+            self.sent.append(c)
+            return ""
+
+    rcon = Rcon()
+    asyncio.run(Game(rcon, "Steve").make_bot_mortal())
+    assert rcon.sent == [f"effect clear Steve minecraft:{e}" for e in ("resistance", "saturation", "fire_resistance")]
+    assert not any("effect give" in c for c in rcon.sent)

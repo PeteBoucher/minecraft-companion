@@ -294,7 +294,7 @@ async def run() -> None:
         user = event.get("username", "")
         if kind == "link_up":
             asyncio.create_task(sync_players())
-            asyncio.create_task(protect(game))
+            asyncio.create_task(make_mortal(game))
             asyncio.create_task(setup_quests())
             continue
         if kind in ("chat", "whisper"):
@@ -324,7 +324,7 @@ async def run() -> None:
             asyncio.create_task(recover_path(toolbox, link, history))
         elif kind == "spawn":
             log.info("body %s as %s", "respawned" if event.get("respawn") else "spawned", user)
-            asyncio.create_task(protect(game))
+            asyncio.create_task(make_mortal(game))
             asyncio.create_task(setup_quests())  # re-dress Steve in his earned gear
             asyncio.create_task(sync_players())
 
@@ -351,11 +351,11 @@ async def reset_sleep(game: Game) -> None:
         log.warning("could not reset players_sleeping_percentage (server probably stopping)")
 
 
-async def protect(game: Game) -> None:
+async def make_mortal(game: Game) -> None:
     try:
-        await game.protect_bot()
+        await game.make_bot_mortal()
     except Exception:
-        log.exception("could not protect Steve over RCON (is RCON enabled and RCON_PASSWORD set?)")
+        log.exception("could not reach Steve over RCON (is RCON enabled and RCON_PASSWORD set?)")
 
 
 LOG_FILE = Path(__file__).resolve().parent.parent / "logs" / "brain.log"

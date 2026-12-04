@@ -356,13 +356,12 @@ class Game:
                     return
         await self._rcon.command(f"tp {self._bot} {player}")
 
-    async def protect_bot(self) -> None:
-        """Resistance V makes Steve immune to mobs, falls and lava (not the void). Starvation gets
-        through it (he was found at 5 hearts with an empty food bar), so Saturation keeps him fed.
-        Hidden particles."""
-        await self._rcon.command(f"effect give {self._bot} minecraft:resistance infinite 4 true")
-        await self._rcon.command(f"effect give {self._bot} minecraft:saturation infinite 0 true")
-        await self._rcon.command(f"effect give {self._bot} minecraft:fire_resistance infinite 0 true")
+    async def make_bot_mortal(self) -> None:
+        """Steve used to get infinite Resistance V, Saturation and Fire Resistance on every spawn.
+        The server saves effects with the player, so an older Steve still has them: take them off,
+        so he gets hurt, heals by eating (feed_bot) and can die like a player."""
+        for effect in ("resistance", "saturation", "fire_resistance"):
+            await self._rcon.command(f"effect clear {self._bot} minecraft:{effect}")
 
     # ---- challenges ----
 
