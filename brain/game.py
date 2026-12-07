@@ -310,6 +310,11 @@ class Game:
         self._rcon = rcon
         self._bot = bot_name
 
+    async def spectating(self, player: str) -> bool:
+        """Spectators don't count for sleeping (the server skips them), so the brain mustn't either."""
+        assert NAME_RE.match(player)
+        return (await self._rcon.command(f"execute if entity @a[name={player},gamemode=spectator]")).startswith("Test passed")
+
     async def online(self) -> list[str]:
         return parse_list(await self._rcon.command("list"))
 
