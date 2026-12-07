@@ -178,3 +178,21 @@ def test_make_bot_mortal_clears_the_old_immunity():
     asyncio.run(Game(rcon, "Steve").make_bot_mortal())
     assert rcon.sent == [f"effect clear Steve minecraft:{e}" for e in ("resistance", "saturation", "fire_resistance")]
     assert not any("effect give" in c for c in rcon.sent)
+
+
+def test_spectating_asks_the_server_about_that_player():
+    import asyncio
+    from brain.game import Game
+
+    class Rcon:
+        def __init__(self, reply):
+            self.reply, self.sent = reply, []
+
+        async def command(self, c):
+            self.sent.append(c)
+            return self.reply
+
+    watching, playing = Rcon("Test passed"), Rcon("Test failed")
+    assert asyncio.run(Game(watching, "Steve").spectating(".Sam")) is True
+    assert watching.sent == ["execute if entity @a[name=.Sam,gamemode=spectator]"]
+    assert asyncio.run(Game(playing, "Steve").spectating("BuilderAlex")) is False

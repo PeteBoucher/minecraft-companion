@@ -270,12 +270,14 @@ async def run() -> None:
     humans: set[str] = set()
 
     async def sync_players() -> None:
-        """Refresh who's online and keep night-skipping working with Steve awake."""
+        """Refresh who's online and keep night-skipping working with Steve awake (spectators
+        can't sleep and the server doesn't wait for them, so they're left out of the count)."""
         try:
             online = await game.online()
             humans.clear()
             humans.update(p for p in online if p.lower() != config.bot_name.lower())
-            await game.set_sleep_percentage(sleep_percentage(len(humans)))
+            sleepers = [p for p in humans if not await game.spectating(p)]
+            await game.set_sleep_percentage(sleep_percentage(len(sleepers)))
         except Exception:
             log.exception("could not sync players over RCON")
 

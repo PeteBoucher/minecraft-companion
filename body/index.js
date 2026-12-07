@@ -89,6 +89,7 @@ function startBot () {
     for (const id of woodenDoorIds()) moves.carpets.add(id)
     bot.pathfinder.setMovements(moves)
     bot.on('physicsTick', openDoorsOnTheWay)
+    noteGatesWeOpen()
     bot.on('physicsTick', watchForStuck)
     bot.on('physicsTick', companionTick)
     bot.on('physicsTick', swim)
@@ -219,6 +220,25 @@ function useDoor (door, key, now) {
   bot.activateBlock(door).catch(() => {})
 }
 
+// The pathfinder opens fence gates by itself (canOpenDoors) but never shuts them, so animals got
+// out of pens Steve followed someone into. Note each closed gate it opens; openDoorsOnTheWay
+// closes it again once he's through, like his doors. Gates someone else left open stay open.
+let doorRequest = false // a player asked for this door: it isn't Steve's to close again
+function noteGatesWeOpen () {
+  if (bot._gateWatch) return // once per bot, not on every respawn
+  bot._gateWatch = true
+  const activate = bot.activateBlock.bind(bot)
+  bot.activateBlock = (block, ...rest) => {
+    if (!doorRequest && block && block.name.endsWith('_fence_gate') && !isOpen(block)) {
+      const key = block.position.toString()
+      openedByUs.set(key, block.position)
+      lastDoorUse.set(key, Date.now())
+      console.log(`opened ${block.name} at ${key} on the way; will close it behind him`)
+    }
+    return activate(block, ...rest)
+  }
+}
+
 // Open closed wooden doors that are on the path just ahead; close the ones we opened once
 // they're no longer ahead and Steve is out of the doorway. Doors not on the path are never
 // touched (opening every nearby door made Steve reopen one he'd just closed, forever).
@@ -227,9 +247,12 @@ function openDoorsOnTheWay () {
   const ready = (key) => now - (lastDoorUse.get(key) ?? 0) > 1000
   for (const [key, pos] of openedByUs) {
     const door = bot.blockAt(pos)
-    if (!door || !door.name.endsWith('_door')) { openedByUs.delete(key); continue }
+    if (!door || !(door.name.endsWith('_door') || door.name.endsWith('_fence_gate'))) { openedByUs.delete(key); continue }
     if (doorAhead(pos, 6) || !clearOf(pos) || !ready(key)) continue
-    if (isOpen(door)) useDoor(door, key, now)
+    if (isOpen(door)) {
+      useDoor(door, key, now)
+      if (door.name.endsWith('_fence_gate')) console.log(`closed ${door.name} at ${key} behind him`)
+    }
     openedByUs.delete(key)
     return
   }
@@ -283,7 +306,12 @@ async function useDoorOnRequest (msg) {
     if (!open && !clearOf(door.position)) return { ok: false, message: `Steve is standing in the ${name}'s way` }
     openedByUs.delete(key) // it's the player's door now: don't flip it back later
     lastDoorUse.set(key, Date.now())
-    await bot.activateBlock(bot.blockAt(door.position))
+    doorRequest = true
+    try {
+      await bot.activateBlock(bot.blockAt(door.position))
+    } finally {
+      doorRequest = false
+    }
     return { ok: true, message: `${open ? 'opened' : 'closed'} the ${name}` }
   } finally {
     resume() // back to following whoever he was with (or standing still)
