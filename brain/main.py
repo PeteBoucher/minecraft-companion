@@ -275,7 +275,7 @@ async def run() -> None:
         try:
             online = await game.online()
             humans.clear()
-            humans.update(p for p in online if p.lower() != config.bot_name.lower())
+            humans.update(p for p in online if p.lower() != game.bot_name.lower())
             sleepers = [p for p in humans if not await game.spectating(p)]
             await game.set_sleep_percentage(sleep_percentage(len(sleepers)))
         except Exception:
@@ -294,6 +294,10 @@ async def run() -> None:
     async for event in link.events():
         kind = event.get("type")
         user = event.get("username", "")
+        if kind in ("hello", "spawn") and user and game.rename_bot(user):
+            log.warning("Steve's in-game name is %s, not BOT_NAME=%s; using %s", user, config.bot_name, user)
+        if kind == "hello":
+            continue
         if kind == "link_up":
             asyncio.create_task(sync_players())
             asyncio.create_task(make_mortal(game))

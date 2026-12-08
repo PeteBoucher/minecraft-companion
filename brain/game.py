@@ -438,6 +438,14 @@ class Game:
     def bot_name(self) -> str:
         return self._bot
 
+    def rename_bot(self, name: str) -> bool:
+        """Use the name the body actually joined with (a Microsoft account's own name can differ
+        from BOT_NAME). True if it changed."""
+        if not NAME_RE.match(name) or name == self._bot:
+            return False
+        self._bot = name
+        return True
+
     async def hmm(self) -> None:
         """A villager's thoughtful "hrmm" from where Steve stands (heard within about 16 blocks)."""
         await self._rcon.command(f"execute at {self._bot} run playsound minecraft:entity.villager.ambient "

@@ -196,3 +196,12 @@ def test_spectating_asks_the_server_about_that_player():
     assert asyncio.run(Game(watching, "Steve").spectating(".Sam")) is True
     assert watching.sent == ["execute if entity @a[name=.Sam,gamemode=spectator]"]
     assert asyncio.run(Game(playing, "Steve").spectating("BuilderAlex")) is False
+
+
+def test_rename_bot_adopts_the_real_in_game_name():
+    from brain.game import Game
+
+    game = Game(None, "Steve")
+    assert game.rename_bot("SteveBot") is True and game.bot_name == "SteveBot"
+    assert game.rename_bot("SteveBot") is False
+    assert game.rename_bot("not a name!") is False and game.bot_name == "SteveBot"
