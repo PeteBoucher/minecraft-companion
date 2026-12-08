@@ -304,7 +304,7 @@ async def run() -> None:
             log.info("%s <%s> %s", kind, user, message)
             history.player_said(roster.call(user), message)
             only_human = humans == {user}  # alone with Steve: everything they say is for him
-            addressed = kind == "whisper" or only_human or is_addressed(message, config.bot_name)
+            addressed = kind == "whisper" or only_human or is_addressed(message, config.call_name)
             now = time.monotonic()
             if addressed and now - last_answered.get(user, 0) >= PLAYER_COOLDOWN_S:
                 last_answered[user] = now

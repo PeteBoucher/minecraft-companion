@@ -31,6 +31,9 @@ const cfg = {
   port: Number(process.env.MC_PORT || 25565),
   version: process.env.MC_VERSION || '26.1',
   username: process.env.BOT_NAME || 'Steve',
+  // 'offline' for an offline-mode server; 'microsoft' when Steve has his own account (online-mode=true).
+  // With 'microsoft', the first start prints a sign-in code; the token is then cached in body/.auth.
+  auth: process.env.MC_AUTH || 'offline',
   linkHost: process.env.BODY_HOST || '127.0.0.1',
   linkPort: Number(process.env.BODY_PORT || 7790),
 }
@@ -61,7 +64,8 @@ function startBot () {
     port: cfg.port,
     version: cfg.version,
     username: cfg.username,
-    auth: 'offline',
+    auth: cfg.auth,
+    profilesFolder: path.join(__dirname, '.auth'),
   })
 
   bot.loadPlugin(pathfinder)
