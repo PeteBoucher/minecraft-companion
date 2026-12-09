@@ -51,7 +51,12 @@ class Gatherable:
     tool: str | None  # pickaxe, shovel, axe
     tier: str
     rarity: str
-    how: str = "surface"  # surface: the top layer only; face: the sides of cliffs and hills
+    how: str = "surface"  # surface: the top layer only; face: the sides of cliffs and hills; tree: whole trees
+    items: tuple[str, ...] = ()  # what counts towards the errand (any kind of log); default just the item
+
+    @property
+    def counts(self) -> tuple[str, ...]:
+        return self.items or (self.item,)
 
     @property
     def name(self) -> str:
@@ -78,9 +83,9 @@ class GatherBook:
             tier = entry.get("tier", "wooden")
             assert tier in TIER, f"{key}: unknown tier {tier}"
             how = entry.get("how", "surface")
-            assert how in ("surface", "face"), f"{key}: unknown way to dig {how}"
+            assert how in ("surface", "face", "tree"), f"{key}: unknown way to dig {how}"
             self.items[key] = Gatherable(key, tuple(entry["blocks"]), entry.get("tool"), tier,
-                                         entry.get("rarity", "common"), how)
+                                         entry.get("rarity", "common"), how, tuple(entry.get("items") or ()))
             for name in [key, key.replace("_", " "), *(entry.get("names") or [])]:
                 self._aliases[name.lower()] = key
 
@@ -185,8 +190,8 @@ class Errands:
             protect.append({"x": chest[0], "y": chest[1], "z": chest[2], "r": STORAGE_ZONE})
         # Set before asking the body: it can finish (nothing to dig, no room) before it even answers.
         self.current = Errand(player, what, count, "chest" if deliver == "chest" else "me", self._clock())
-        result = await self._body.request("gather", item=what.item, blocks=list(what.blocks), count=count,
-                                          how=what.how, protect=protect)
+        result = await self._body.request("gather", item=what.item, items=list(what.counts), blocks=list(what.blocks),
+                                          count=count, how=what.how, protect=protect)
         if not result["ok"]:
             if self.current and self.current.what is what:
                 self.current = None
@@ -265,6 +270,8 @@ class Errands:
             why = f"{event.get('block', 'that').replace('_', ' ')} needs {e.what.tool_name() if e.what.tool else 'a better tool'}"
         summary = (f"gathered all {got} {e.what.name}" if reason == "done"
                    else f"stopped after {got} of {e.count} {e.what.name} because {why}")
+        if e.what.how == "tree":
+            summary += self._trees(event)
         if got == 0:
             return [Event(e.player, "errand", f"Steve's errand for {self._call(e.player)}: he {summary}, so he has "
                                               "nothing to hand over. Tell them in one short sentence.")]
@@ -274,28 +281,41 @@ class Errands:
                                               "Tell them in one short sentence.")]
         to = e.bring_to or e.player
         if e.deliver == "chest" and not e.bring_to:
-            stored = await self._store_in_chest(e.what.item)
+            stored = await self._store_in_chest(e.what.counts)
             if stored["ok"]:
                 return [Event(e.player, "errand", f"Steve's errand for {self._call(e.player)}: he {summary} and "
                                                   f"{stored['message']}. Tell them in one short sentence.")]
             summary += f" (he couldn't use the storage chest: {stored['message']})"
-        handed = await self._hand_over(to, e.what.item)
+        handed = await self._hand_over(to, e.what.counts)
         return [Event(to, "errand", f"Steve's errand for {self._call(e.player)}: he {summary}. {handed}. "
                                     "Tell them in one short sentence.")]
 
-    async def _store_in_chest(self, item: str) -> dict:
+    @staticmethod
+    def _trees(event: dict) -> str:
+        """What happened to the trees: felled whole (our rule: no floating tops) and replanted."""
+        trees, planted, unplanted = (int(event.get(k, 0)) for k in ("trees", "planted", "unplanted"))
+        if not trees:
+            return ""
+        text = f" ({trees} whole tree{'s' if trees > 1 else ''}, every log so no tops are left floating"
+        if planted:
+            text += f", and planted {planted} sapling{'s' if planted > 1 else ''} where they stood"
+        if unplanted:
+            text += f"; he had no sapling to plant for {unplanted} of them"
+        return text + ")"
+
+    async def _store_in_chest(self, items: tuple[str, ...]) -> dict:
         chest = self._store.storage()
         if chest is None:
             return _fail("there's no storage chest")
         x, y, z = chest
-        result = await self._body.request("deposit", timeout=45.0, x=x, y=y, z=z, items=[item])
+        result = await self._body.request("deposit", timeout=45.0, x=x, y=y, z=z, items=list(items))
         if not result["ok"] and result.get("far"):
             await self._game.teleport_bot_near(x, y, z)  # too far to walk, or no path: hop over like when he catches up
             await asyncio.sleep(1.5)  # let the bot's client load the area
-            result = await self._body.request("deposit", timeout=45.0, x=x, y=y, z=z, items=[item])
+            result = await self._body.request("deposit", timeout=45.0, x=x, y=y, z=z, items=list(items))
         return result
 
-    async def _hand_over(self, player: str, item: str) -> str:
+    async def _hand_over(self, player: str, items: tuple[str, ...]) -> str:
         if self._come_to is None or self._give_back is None or await self._game.check_player(player) is None:
             return f"{self._call(player)} isn't online, so he's keeping them for now"
         await self._come_to(player)
@@ -303,8 +323,9 @@ class Errands:
             if await self._near(player):
                 break
             await asyncio.sleep(1)
-        given = await self._give_back(player, item=item)
-        return given["message"]
+        carrying = {s.item for s in await self._game.bot_items()}
+        messages = [(await self._give_back(player, item=item))["message"] for item in items if item in carrying]
+        return "; ".join(messages) or "he has none of it left to hand over"
 
     async def _near(self, player: str) -> bool:
         (_, mine), theirs = await self._game.bot_where(), await self._game.position(player)

@@ -7,10 +7,13 @@
 #   rarity: common | uncommon | rare. Sets the daily limit (milestone 7, step 3)
 #   how:    surface (default): only the top layer, one block deep, so Steve never digs a pit;
 #           face: only the outside faces of cliffs and hills (open to the sky, no lower than
-#           where he starts), one block deep: never crevices, caves or tunnels
+#           where he starts), one block deep: never crevices, caves or tunnels;
+#           tree: whole trees, every log from the top down (no floating tree tops), then a
+#           sapling where it stood. Only trees he can reach from the ground: he never climbs.
+#   items:  what counts towards the errand, if not just the item itself (any kind of log)
 #   names:  other words players use for it
 #
-# Milestone 7 starts with surface blocks; trees, caves and ores come in later steps.
+# Caves and ores come in a later step. Mangroves are left out: their roots tangle.
 
 items:
   dirt:
@@ -36,3 +39,51 @@ items:
     blocks: [clay]
     rarity: uncommon
     names: [clay]
+
+  # ---- trees ----
+  logs:
+    blocks: &logs [oak_log, birch_log, spruce_log, jungle_log, acacia_log, dark_oak_log, cherry_log, pale_oak_log]
+    items: *logs
+    how: tree
+    rarity: common
+    names: [log, wood, tree, trees, any wood, any logs]
+  oak_log:
+    blocks: [oak_log]
+    how: tree
+    rarity: common
+    names: [oak, oak wood]
+  birch_log:
+    blocks: [birch_log]
+    how: tree
+    rarity: common
+    names: [birch, birch wood]
+  spruce_log:
+    blocks: [spruce_log]
+    how: tree
+    rarity: common
+    names: [spruce, spruce wood]
+  jungle_log:
+    blocks: [jungle_log]
+    how: tree
+    rarity: common
+    names: [jungle, jungle wood]
+  acacia_log:
+    blocks: [acacia_log]
+    how: tree
+    rarity: common
+    names: [acacia, acacia wood]
+  dark_oak_log:
+    blocks: [dark_oak_log]
+    how: tree
+    rarity: common
+    names: [dark oak, dark oak wood]
+  cherry_log:
+    blocks: [cherry_log]
+    how: tree
+    rarity: common
+    names: [cherry, cherry wood]
+  pale_oak_log:
+    blocks: [pale_oak_log]
+    how: tree
+    rarity: common
+    names: [pale oak, pale oak wood]

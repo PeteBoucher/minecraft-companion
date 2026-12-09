@@ -15,10 +15,11 @@
 //                  {id, cmd: "world"} -> time (ticks into the day, 0-23999), raining, thunder, dimension
 //                  {id, cmd: "door", action: "open" | "close"} the nearest door, trapdoor or gate (walks over if needed)
 //                  {id, cmd: "gesture", kind: "nod" | "wave" | "point" | "celebrate", direction?, username?}
-//                  {id, cmd: "gather", item, blocks: [names], count, how: "surface" | "face", protect: [{x, y, z, r}]}
-//                    start an errand: dig the nearest blocks he can reach without leaving a pit (see diggable)
-//                    until he has `count` more of `item`. Answers at once; then
+//                  {id, cmd: "gather", item, items?: [names], blocks: [names], count, how: "surface" | "face" | "tree",
+//                    protect: [{x, y, z, r}]} start an errand: dig the nearest blocks he can reach without leaving
+//                    a pit (see diggable), or fell whole trees, until he has `count` more of `items` (default [item]). Answers at once; then
 //                    {type: "errand_progress", item, got, want} and finally {type: "errand_done", reason, item, got, want}
+//                    (+ trees, planted, unplanted for trees)
 //                    (reason: done | none_left | need_tool (+block) | hurt | full | died | stopped | error)
 //                  {id, cmd: "stop_work"} end the errand (so does any move command)
 //                  {id, cmd: "deposit", x, y, z, items: [names]} walk to that chest and put those items in
@@ -231,9 +232,33 @@ function clearOf (pos) {
   return p.x + margin < pos.x || p.x - margin > pos.x + 1 || p.z + margin < pos.z || p.z - margin > pos.z + 1
 }
 
+// A door flipped this often is a loop (following someone through it while his path keeps being
+// recalculated): he leaves it open and doesn't touch it for a while.
+const FLIP_LIMIT = 4
+const FLIP_WINDOW_MS = 15000
+const LEAVE_ALONE_MS = 60000
+const doorFlips = new Map() // "x,y,z" -> recent times he opened or closed it
+const leftAlone = new Map() // "x,y,z" -> until when
+
 function useDoor (door, key, now) {
   lastDoorUse.set(key, now)
+  const flips = (doorFlips.get(key) || []).filter((t) => now - t < FLIP_WINDOW_MS)
+  flips.push(now)
+  doorFlips.set(key, flips)
+  if (flips.length > FLIP_LIMIT) {
+    leftAlone.set(key, now + LEAVE_ALONE_MS)
+    openedByUs.delete(key)
+    doorFlips.delete(key)
+    console.log(`[body] kept opening and closing the ${door.name} at ${key}; leaving it open for a minute`)
+    if (isOpen(door)) return
+  }
   bot.activateBlock(door).catch(() => {})
+}
+
+function leftAloneNow (key, now) {
+  if ((leftAlone.get(key) ?? 0) > now) return true
+  leftAlone.delete(key)
+  return false
 }
 
 // The pathfinder opens fence gates by itself (canOpenDoors) but never shuts them, so animals got
@@ -264,7 +289,11 @@ function openDoorsOnTheWay () {
   for (const [key, pos] of openedByUs) {
     const door = bot.blockAt(pos)
     if (!door || !(door.name.endsWith('_door') || door.name.endsWith('_fence_gate'))) { openedByUs.delete(key); continue }
-    if (doorAhead(pos, 6) || !clearOf(pos) || !ready(key)) continue
+    if (leftAloneNow(key, now)) { openedByUs.delete(key); continue }
+    // Well past it, not just out of the doorway: his path is often empty for a moment while it's
+    // being recalculated, and closing then made him flip the door forever.
+    const past = bot.entity.position.distanceTo(pos.offset(0.5, 0, 0.5)) >= 2
+    if (doorAhead(pos, 6) || !clearOf(pos) || !past || !ready(key)) continue
     if (isOpen(door)) {
       useDoor(door, key, now)
       if (door.name.endsWith('_fence_gate')) console.log(`closed ${door.name} at ${key} behind him`)
@@ -276,7 +305,7 @@ function openDoorsOnTheWay () {
   for (const pos of bot.findBlocks({ matching: woodenDoorIds(), maxDistance: 3, count: 6 })) {
     const key = pos.toString()
     const door = bot.blockAt(pos)
-    if (!door || door.getProperties().half !== 'lower' || isOpen(door) || !ready(key)) continue
+    if (!door || door.getProperties().half !== 'lower' || isOpen(door) || !ready(key) || leftAloneNow(key, now)) continue
     if (!doorAhead(pos, 4)) continue
     openedByUs.set(key, pos)
     useDoor(door, key, now)
@@ -439,6 +468,22 @@ function guardedPlayer () {
   const name = showing ? showing.username : following
   const buddy = name && playerEntity(name)
   return buddy && buddy.entity ? buddy.entity : null
+}
+
+// On an errand: the nearest hostile mob close enough to Steve to be a danger to him.
+function threatToSteve () {
+  const me = bot.entity.position
+  let best = null
+  for (const e of Object.values(bot.entities)) {
+    if (!e.name || !isHostile(e) || Date.now() - (unreachable.get(e.id) ?? 0) < 30000) continue
+    const d = e.position.distanceTo(me)
+    if (d < GUARD_STEVE && (!best || d < best.d)) best = { e, d }
+  }
+  return best && best.e
+}
+
+async function waitOutFight () {
+  while (fighting && errand) await sleep(250)
 }
 
 // The hostile mob most threatening to the player Steve is with: the one closest to them.
@@ -618,7 +663,7 @@ const rank = (item) => (item ? WEAPONS.indexOf(item.name) : -1)
 let equipping = false
 let lastWeaponCheck = 0
 function holdBestWeapon () {
-  if (equipping || errand) return // on an errand he holds the right tool instead
+  if (equipping || (errand && !fighting)) return // on an errand he holds the right tool, unless he's fighting
   let best = null
   for (const item of bot.inventory.items()) {
     if (rank(item) !== -1 && (!best || rank(item) < rank(best))) best = item
@@ -649,6 +694,17 @@ function companionTick () {
       if (now - lastHit > 650) { lastHit = now; bot.attack(fighting) } // sword cooldown
     }
     return
+  }
+  if (errand && !retreating) {
+    // Out on his own: nobody to guard, but he stands up for himself. The errand waits.
+    const threat = threatToSteve()
+    if (threat) {
+      fighting = threat
+      holdBestWeapon()
+      console.log(`[body] defending himself from ${threat.name}`)
+      bot.pathfinder.setGoal(new goals.GoalFollow(threat, 1), true)
+      return
+    }
   }
   if ((following || showing) && !retreating) {
     const threat = findThreat()
@@ -828,6 +884,211 @@ function nextTarget (e, skip) {
   return ok.find((pos) => !wet(pos)) || ok[0]
 }
 
+// ---- trees: every log, top down, then a sapling ----
+// Our rule: never leave a floating tree top. So Steve only takes on a tree he can finish from the
+// ground (he never climbs or builds pillars), chops it from the top down (if he has to stop, what's
+// left is a shorter tree, never a floating top) and then plants a sapling where it stood.
+
+const REACH_LOG = 4.3 // a player reaches 4.5 blocks from the eyes; a little margin
+const TREE_MAX_LOGS = 80
+const TREE_SPREAD = 8 // blocks from the first log: big oak branches, acacia arms
+const SOIL = new Set(['dirt', 'grass_block', 'podzol', 'coarse_dirt', 'rooted_dirt', 'mud', 'moss_block'])
+const NEEDS_FOUR = new Set(['dark_oak', 'pale_oak']) // these saplings only grow as a 2x2
+const NEAR = [-1, 0, 1].flatMap((dx) => [-1, 0, 1].flatMap((dy) => [-1, 0, 1].map((dz) => [dx, dy, dz])))
+  .filter(([dx, dy, dz]) => dx || dy || dz)
+
+// All the logs of the tree this log belongs to (same wood, touching, branches too), or a reason not to.
+function treeOf (start, e) {
+  const first = bot.blockAt(start)
+  if (!first || !inTree(start)) return { why: 'not a tree' }
+  const wood = first.name
+  const logs = []
+  const seen = new Set([start.toString()])
+  const queue = [start]
+  while (queue.length) {
+    const pos = queue.shift()
+    logs.push(pos)
+    if (logs.length > TREE_MAX_LOGS) return { why: 'too big' }
+    for (const [dx, dy, dz] of NEAR) {
+      const next = pos.offset(dx, dy, dz)
+      const key = next.toString()
+      if (seen.has(key) || Math.abs(next.x - start.x) > TREE_SPREAD || Math.abs(next.z - start.z) > TREE_SPREAD) continue
+      seen.add(key)
+      const b = bot.blockAt(next)
+      if (b && b.name === wood) queue.push(next)
+    }
+  }
+  if (!logs.every((p) => mayBreak(bot.blockAt(p)))) return { why: 'too close to something built' }
+  const inLogs = new Set(logs.map((p) => p.toString()))
+  logs.sort((a, b) => b.y - a.y) // top first
+  const stands = new Map()
+  for (const log of logs) {
+    const spot = standFor(log, inLogs)
+    if (!spot) return { why: 'too tall to reach from the ground' }
+    stands.set(log.toString(), spot)
+  }
+  const lowest = logs[logs.length - 1].y
+  const base = logs.filter((p) => p.y === lowest && SOIL.has(bot.blockAt(p.offset(0, -1, 0))?.name))
+  return { wood, logs, stands, base }
+}
+
+// A spot on the ground (not on the tree itself or its leaves) where Steve can stand and reach this log.
+function standFor (log, inLogs) {
+  const target = log.offset(0.5, 0.5, 0.5)
+  let best = null
+  for (let dx = -4; dx <= 4; dx++) {
+    for (let dz = -4; dz <= 4; dz++) {
+      for (let dy = -6; dy <= 1; dy++) {
+        const feet = log.offset(dx, dy, dz)
+        const d = feet.offset(0.5, 1.62, 0.5).distanceTo(target)
+        if (d > REACH_LOG || (best && d >= best.d)) continue
+        const below = bot.blockAt(feet.offset(0, -1, 0))
+        const body = bot.blockAt(feet)
+        const head = bot.blockAt(feet.offset(0, 1, 0))
+        if (!below || !body || !head || below.boundingBox !== 'block' || body.boundingBox !== 'empty' || head.boundingBox !== 'empty') continue
+        if (below.name.endsWith('_leaves') || inLogs.has(below.position.toString())) continue
+        best = { feet, d }
+      }
+    }
+  }
+  return best && best.feet
+}
+
+// The nearest tree Steve can fell completely. Trees he can't are remembered and skipped.
+function nextTree (e, skip) {
+  const ids = [...e.targets].map((n) => bot.registry.blocksByName[n]).filter(Boolean).map((b) => b.id)
+  const candidates = bot.findBlocks({
+    matching: ids,
+    useExtraInfo: (block) => !skip.has(block.position.toString()) && mayBreak(block),
+    maxDistance: ERRAND_RADIUS,
+    count: 12
+  })
+  for (const pos of candidates) {
+    if (skip.has(pos.toString())) continue // part of a tree already turned down
+    const tree = treeOf(pos, e)
+    if (tree.logs) return tree
+    console.log(`[body] leaving the tree at ${pos}: ${tree.why}`)
+    skip.add(pos.toString())
+    if (tree.why !== 'not a tree') {
+      for (const [dx, dy, dz] of NEAR) skip.add(pos.offset(dx, dy, dz).toString())
+    }
+  }
+  return null
+}
+
+async function fellTree (tree, e) {
+  for (const log of tree.logs) {
+    if (e.stop || errand !== e || bot.health <= RETREAT_HP || !roomFor(tree.wood)) return false
+    const block = bot.blockAt(log)
+    if (!block || block.name !== tree.wood) continue
+    const spot = tree.stands.get(log.toString())
+    for (let tries = 0; ; tries++) {
+      await waitOutFight()
+      if (e.stop || errand !== e || bot.health <= RETREAT_HP) return false
+      try {
+        await withTimeout(bot.pathfinder.goto(new goals.GoalBlock(spot.x, spot.y, spot.z)), 20000)
+        await holdToolFor(bot.blockAt(log))
+        await bot.dig(bot.blockAt(log), true)
+        e.dug.add(log.toString())
+        break
+      } catch (err) {
+        if (fighting && tries < 5) continue // a mob interrupted him: same log again after the fight
+        // Stop here: going on lower down could leave the logs above floating.
+        if (!e.stop) console.log(`[body] couldn't finish the ${tree.wood} at ${log}: ${err.message}`)
+        return false
+      }
+    }
+  }
+  await collectAround(tree.base[0] || tree.logs[tree.logs.length - 1], 8)
+  e.trees++
+  await plantSapling(tree, e)
+  return true
+}
+
+// Walk over every dropped item near `pos` to pick it up. A fight in between doesn't make him
+// give up on them (it did: a zombie left a whole tree's logs lying on the ground).
+const unreachableDrops = new Set() // item entity ids he couldn't get to; cleared for each errand
+async function collectAround (pos, radius) {
+  await sleep(500)
+  const tried = unreachableDrops
+  for (let i = 0; i < 16; i++) {
+    await waitOutFight()
+    const drop = Object.values(bot.entities).find((en) => en.name === 'item' && !tried.has(en.id) &&
+      en.position.distanceTo(pos) < radius && en.position.distanceTo(bot.entity.position) > 1)
+    if (!drop) return
+    try {
+      await withTimeout(bot.pathfinder.goto(new goals.GoalNear(drop.position.x, drop.position.y, drop.position.z, 1)), 5000)
+    } catch (err) {
+      if (!fighting) tried.add(drop.id) // out of reach: try the others
+    }
+  }
+}
+
+function dropsNear (radius) {
+  return Object.values(bot.entities).some((en) => en.name === 'item' && !unreachableDrops.has(en.id) &&
+    en.position.distanceTo(bot.entity.position) < radius)
+}
+
+// Leaves drop saplings as they decay, but that takes minutes. So Steve breaks the tree's leaves he
+// can reach from the ground (natural ones only; they'd decay anyway) until he has enough saplings.
+const LEAVES_TRIED = 30
+async function shakeLeaves (tree, kind, sapling, need) {
+  const leaves = bot.registry.blocksByName[`${kind}_leaves`]
+  if (!leaves) return
+  const centre = tree.base[0] || tree.logs[tree.logs.length - 1]
+  const found = bot.findBlocks({
+    point: centre,
+    matching: leaves.id,
+    useExtraInfo: (b) => String(b.getProperties().persistent) === 'false' && mayBreak(b),
+    maxDistance: 7,
+    count: 120
+  })
+  let tried = 0
+  const eyes = () => bot.entity.position.offset(0, 1.62, 0)
+  found.sort((a, b) => a.y - b.y) // the low ones first: those are the ones he can reach
+  for (const pos of found) {
+    if (have(sapling) >= need || tried >= LEAVES_TRIED || (errand && errand.stop)) break
+    if (pos.offset(0.5, 0.5, 0.5).distanceTo(eyes()) > REACH_LOG) {
+      try {
+        await withTimeout(bot.pathfinder.goto(new goals.GoalNear(pos.x, pos.y, pos.z, 3)), 5000)
+      } catch (err) { continue }
+      if (pos.offset(0.5, 0.5, 0.5).distanceTo(eyes()) > REACH_LOG) continue
+    }
+    const block = bot.blockAt(pos)
+    if (!block || block.name !== leaves.name) continue
+    tried++
+    try {
+      if (bot.heldItem) await bot.unequip('hand') // shears would drop the leaves themselves, not saplings
+      await bot.dig(block, true)
+    } catch (err) { continue }
+  }
+  await collectAround(centre, 8)
+  console.log(`[body] broke ${tried} ${kind} leaves; has ${have(sapling)} ${sapling}`)
+}
+
+// The sapling goes where the trunk stood: one, or four for a 2x2 trunk (dark oak and pale oak
+// only grow from four).
+async function plantSapling (tree, e) {
+  const kind = tree.wood.replace(/_log$/, '')
+  const sapling = bot.registry.itemsByName[`${kind}_sapling`]
+  const spots = tree.base.filter((p) => bot.blockAt(p)?.boundingBox === 'empty')
+  const need = NEEDS_FOUR.has(kind) ? 4 : 1
+  if (sapling && spots.length >= need && have(sapling.name) < need) await shakeLeaves(tree, kind, sapling.name, need)
+  if (!sapling || spots.length < need || have(sapling.name) < need) { e.unplanted++; return }
+  for (const spot of (need === 4 ? spots : spots.slice(0, 1))) {
+    try {
+      await withTimeout(bot.pathfinder.goto(new goals.GoalNear(spot.x, spot.y, spot.z, 3)), 10000)
+      await bot.equip(bot.inventory.items().find((i) => i.name === sapling.name), 'hand')
+      await bot.placeBlock(bot.blockAt(spot.offset(0, -1, 0)), new Vec3(0, 1, 0))
+    } catch (err) {
+      console.log(`[body] couldn't plant a ${sapling.name}: ${err.message}`)
+      e.unplanted++
+      return
+    }
+  }
+  e.planted++
+}
+
 // The right tool for this block if he has one (a shovel for sand, a pickaxe for stone), else
 // his bare hand: never a random block or sugar cane, which is no faster and looks silly.
 async function holdToolFor (block) {
@@ -851,14 +1112,22 @@ async function pickUpDrops (pos) {
   }
 }
 
+// Everything this errand counts: one item, or several (any kind of log).
+function haveAll (e) {
+  return e.items.reduce((n, item) => n + have(item), 0)
+}
+
 function startErrand (msg) {
   if (errand) return { ok: false, message: `already gathering ${errand.item.replace(/_/g, ' ')}` }
   const targets = new Set((msg.blocks || []).filter((n) => bot.registry.blocksByName[n]))
-  if (!targets.size || !bot.registry.itemsByName[msg.item]) return { ok: false, message: `can't gather ${msg.item}` }
+  const items = (msg.items || [msg.item]).filter((n) => bot.registry.itemsByName[n])
+  if (!targets.size || !items.length) return { ok: false, message: `can't gather ${msg.item}` }
   const want = Math.max(1, Math.min(Number(msg.count) || 1, 64))
-  const how = msg.how === 'face' ? 'face' : 'surface'
-  errand = { item: msg.item, targets, want, how, start: have(msg.item), stop: null, dug: new Set(),
-    startY: Math.floor(bot.entity.position.y) }
+  const how = ['face', 'tree'].includes(msg.how) ? msg.how : 'surface'
+  errand = { item: msg.item, items, targets, want, how, start: 0, stop: null, dug: new Set(),
+    startY: Math.floor(bot.entity.position.y), trees: 0, planted: 0, unplanted: 0 }
+  errand.start = haveAll(errand)
+  unreachableDrops.clear()
   zones = (msg.protect || []).map((z) => ({ x: Number(z.x), y: Number(z.y), z: Number(z.z), r: Number(z.r) }))
   following = showing = fighting = null
   refreshProtection()
@@ -872,15 +1141,26 @@ async function runErrand (e) {
   let reported = 0
   while (errand === e) {
     if (e.stop) return finishErrand(e.stop)
-    const got = have(e.item) - e.start
+    const got = haveAll(e) - e.start
     if (got > reported) {
       reported = got
       emit({ type: 'errand_progress', item: e.item, got, want: e.want })
     }
     if (got >= e.want) return finishErrand('done')
+    await waitOutFight()
+    if (errand !== e) return
+    if (dropsNear(10)) await collectAround(bot.entity.position, 10) // anything left lying about
     if (bot.health <= RETREAT_HP) return finishErrand('hurt')
-    if (!roomFor(e.item)) return finishErrand('full')
+    if (!e.items.some(roomFor)) return finishErrand('full')
     if (Date.now() - protectedAt > PROTECT_EVERY_MS) refreshProtection()
+    if (e.how === 'tree') {
+      const tree = nextTree(e, skip)
+      if (!tree) return finishErrand('none_left')
+      console.log(`[body] felling a ${tree.wood.replace(/_/g, ' ')} tree: ${tree.logs.length} logs`)
+      // A whole tree, even past the count: half a tree is a floating top.
+      if (!await fellTree(tree, e)) for (const log of tree.logs) skip.add(log.toString())
+      continue
+    }
     const pos = nextTarget(e, skip)
     if (!pos) return finishErrand('none_left')
     const block = bot.blockAt(pos)
@@ -896,6 +1176,7 @@ async function runErrand (e) {
       e.dug.add(pos.toString())
       await pickUpDrops(pos)
     } catch (err) {
+      if (fighting) continue // a mob interrupted him: try the same block again afterwards
       if (!e.stop) console.log(`[body] skipping ${block.name} at ${pos}: ${err.message}`)
       skip.add(pos.toString())
     }
@@ -907,9 +1188,10 @@ function finishErrand (reason, extra = {}) {
   if (!e) return
   errand = null
   resume() // standing still, or following whoever just called him back
-  const got = Math.max(0, have(e.item) - e.start)
+  const got = Math.max(0, haveAll(e) - e.start)
   console.log(`[body] errand ${reason}: ${got} of ${e.want} ${e.item}`)
-  emit({ type: 'errand_done', reason, item: e.item, got, want: e.want, ...extra })
+  const trees = e.how === 'tree' ? { trees: e.trees, planted: e.planted, unplanted: e.unplanted } : {}
+  emit({ type: 'errand_done', reason, item: e.item, got, want: e.want, ...trees, ...extra })
 }
 
 function stopErrand () {

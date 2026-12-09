@@ -30,6 +30,9 @@ class FakeBody:
 ONLINE = "There are 2 of a max of 20 players online: Steve, BuilderAlex"
 PICKAXE = 'Steve has the following entity data: [{count: 1, Slot: 0b, id: "minecraft:wooden_pickaxe"}]'
 NOTHING = "Steve has the following entity data: []"
+SAND = 'Steve has the following entity data: [{count: 16, Slot: 0b, id: "minecraft:sand"}]'
+LOGS = ('Steve has the following entity data: [{count: 9, Slot: 0b, id: "minecraft:oak_log"}, '
+        '{count: 5, Slot: 1b, id: "minecraft:birch_log"}]')
 HERE = "{} has the following entity data: [10.0d, 64.0d, 10.0d]"
 
 
@@ -42,7 +45,7 @@ class Clock:
 
 
 def make(answers=None, body=None, storage=None):
-    rcon = FakeRcon({"list": ONLINE, "data get entity Steve Inventory": NOTHING,
+    rcon = FakeRcon({"list": ONLINE, "data get entity Steve Inventory": SAND,
                      "data get entity Steve Pos": HERE.format("Steve"),
                      "data get entity BuilderAlex Pos": HERE.format("BuilderAlex"), **(answers or {})})
     store = ErrandStore(":memory:")
@@ -99,7 +102,8 @@ def test_start_sends_the_body_off_with_the_blocks_to_dig():
     errands, *_ = make(body=body)
     result = run(errands.start("BuilderAlex", "sand", 20, "me"))
     assert result["ok"] and "20 sand" in result["message"]
-    assert body.requests == [("gather", {"item": "sand", "blocks": ["sand"], "count": 20, "how": "surface", "protect": []})]
+    assert body.requests == [("gather", {"item": "sand", "items": ["sand"], "blocks": ["sand"], "count": 20,
+                                         "how": "surface", "protect": []})]
     assert errands.busy
 
 
@@ -302,3 +306,35 @@ def test_the_wrong_gift_doesnt_start_it():
     run(errands.start("BuilderAlex", "cobblestone", 10, "me"))
     assert run(errands.got_tool()) is None  # still no pickaxe
     assert body.requests == []
+
+
+def test_logs_means_any_wood_and_specific_woods_by_name():
+    book = GatherBook.load()
+    logs = book.find("wood")
+    assert logs.item == "logs" and logs.how == "tree" and "pale_oak_log" in logs.counts
+    assert book.find("logs") is logs and book.find("trees") is logs
+    assert book.find("oak logs").item == "oak_log" and book.find("oak logs").counts == ("oak_log",)
+    assert book.find("dark oak wood").item == "dark_oak_log"
+    assert book.find("mangrove") is None  # roots tangle: left out
+
+
+def test_any_wood_counts_every_kind_and_hands_them_all_over():
+    body = FakeBody()
+    errands, rcon, clock, moves, given = make({"data get entity Steve Inventory": LOGS}, body=body)
+    run(errands.start("BuilderAlex", "logs", 14, "me"))
+    assert body.requests[0][1]["how"] == "tree" and "birch_log" in body.requests[0][1]["items"]
+    events = run(errands.on_body({"type": "errand_done", "reason": "done", "item": "logs", "got": 14, "want": 14,
+                                  "trees": 2, "planted": 1, "unplanted": 1}))
+    assert given == [("BuilderAlex", "oak_log"), ("BuilderAlex", "birch_log")]  # not the kinds he isn't carrying
+    message = events[0].message
+    assert "2 whole trees" in message and "no tops are left floating" in message
+    assert "planted 1 sapling" in message and "no sapling to plant for 1" in message
+
+
+def test_tree_logs_go_in_the_chest_together():
+    body = FakeBody({"deposit": {"ok": True, "message": "put 9 oak log, 5 birch log in the storage chest"}})
+    errands, *_ = make({"data get entity Steve Inventory": LOGS}, body=body, storage=(1, 64, 2))
+    run(errands.start("BuilderAlex", "logs", 14, "chest"))
+    run(errands.on_body({"type": "errand_done", "reason": "done", "item": "logs", "got": 14, "want": 14, "trees": 2}))
+    deposit = next(p for c, p in body.requests if c == "deposit")
+    assert "oak_log" in deposit["items"] and "birch_log" in deposit["items"]

@@ -116,8 +116,8 @@ def tool_schemas(knowledge: Knowledge) -> list[dict]:
            {"player": _player_param("Player to add to the adventure")}, ["player"]),
         fn("leave_adventure", "The speaker wants to leave, quit or stop their adventure."),
         fn("gather", "Send Steve off on his own to gather a resource and bring it back or store it "
-           "(get me 20 sand, go and dig some dirt, fetch cobblestone and put it in the chest).",
-           {"item": {"type": "string", "description": "What to gather, in their words (sand, dirt, cobblestone, clay)"},
+           "(get me 20 sand, go and dig some dirt, chop some oak wood, fetch cobblestone and put it in the chest).",
+           {"item": {"type": "string", "description": "What to gather, in their words (sand, dirt, cobblestone, clay, wood, oak logs)"},
             "count": {"type": "integer", "description": "How many they asked for (16 if they don't say)"},
             "deliver": {"type": "string", "enum": ["me", "chest"],
                         "description": "chest if they say to put it in the (storage) chest, otherwise me"}},
