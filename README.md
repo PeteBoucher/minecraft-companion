@@ -107,3 +107,7 @@ In offline mode the game gives Steve a default skin picked from his offline UUID
 - **Offline-mode whitelist:** `whitelist add Name` stores the name as typed and offline UUIDs depend on exact case. Use the exact in-game capitalisation.
 - Mistral chat templates reject two consecutive messages from the same role; `History.messages()` merges them.
 - Server backup taken before the offline-mode switch: `~/Minecraft_server/backups/pre-companion-20261201-100736`.
+
+## Disclaimer
+
+Minecraft-companion is an unofficial companion bot. It is not approved by or associated with Mojang or Microsoft. "Minecraft" is a trademark of Mojang Synergies AB.
