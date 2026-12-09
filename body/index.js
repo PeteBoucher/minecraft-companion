@@ -734,17 +734,25 @@ function exposed (pos) {
 }
 
 // Logs only count as a tree with natural leaves above (log walls of houses don't). Leaves
-// that players place are "persistent"; leaves that grew with the tree aren't.
+// that players place are "persistent"; leaves that grew with the tree aren't. A tall trunk
+// (giant jungle and spruce) is followed up to where its leaves start.
+const TRUNK_MAX = 40
 function inTree (pos) {
-  for (let dy = 0; dy <= 7; dy++) {
-    for (let dx = -2; dx <= 2; dx++) {
-      for (let dz = -2; dz <= 2; dz++) {
-        const b = bot.blockAt(pos.offset(dx, dy, dz))
-        if (b && b.name.endsWith('_leaves') && String(b.getProperties().persistent) === 'false') return true
+  const wood = bot.blockAt(pos)?.name
+  let top = pos
+  for (let i = 0; i < TRUNK_MAX && bot.blockAt(top.offset(0, 1, 0))?.name === wood; i++) top = top.offset(0, 1, 0)
+  const naturalLeavesAround = (at, from, to) => {
+    for (let dy = from; dy <= to; dy++) {
+      for (let dx = -2; dx <= 2; dx++) {
+        for (let dz = -2; dz <= 2; dz++) {
+          const b = bot.blockAt(at.offset(dx, dy, dz))
+          if (b && b.name.endsWith('_leaves') && String(b.getProperties().persistent) === 'false') return true
+        }
       }
     }
+    return false
   }
-  return false
+  return naturalLeavesAround(pos, 0, 7) || (top.y - pos.y > 4 && naturalLeavesAround(top, -3, 3))
 }
 
 function scout (msg) {
@@ -898,17 +906,18 @@ const NEAR = [-1, 0, 1].flatMap((dx) => [-1, 0, 1].flatMap((dy) => [-1, 0, 1].ma
   .filter(([dx, dy, dz]) => dx || dy || dz)
 
 // All the logs of the tree this log belongs to (same wood, touching, branches too), or a reason not to.
+// A tree turned down still lists the logs found, so the whole of it can be skipped at once.
+const TREE_SKIP_MAX = 400 // logs followed to skip a giant in one go
 function treeOf (start, e) {
   const first = bot.blockAt(start)
-  if (!first || !inTree(start)) return { why: 'not a tree' }
+  if (!first) return { why: 'not a tree', logs: [] }
   const wood = first.name
   const logs = []
   const seen = new Set([start.toString()])
   const queue = [start]
-  while (queue.length) {
+  while (queue.length && logs.length < TREE_SKIP_MAX) {
     const pos = queue.shift()
     logs.push(pos)
-    if (logs.length > TREE_MAX_LOGS) return { why: 'too big' }
     for (const [dx, dy, dz] of NEAR) {
       const next = pos.offset(dx, dy, dz)
       const key = next.toString()
@@ -918,13 +927,16 @@ function treeOf (start, e) {
       if (b && b.name === wood) queue.push(next)
     }
   }
-  if (!logs.every((p) => mayBreak(bot.blockAt(p)))) return { why: 'too close to something built' }
+  const no = (why) => ({ why, logs })
+  if (!inTree(start)) return no('not a tree')
+  if (logs.length > TREE_MAX_LOGS) return no('too big')
+  if (!logs.every((p) => mayBreak(bot.blockAt(p)))) return no('too close to something built')
   const inLogs = new Set(logs.map((p) => p.toString()))
   logs.sort((a, b) => b.y - a.y) // top first
   const stands = new Map()
   for (const log of logs) {
     const spot = standFor(log, inLogs)
-    if (!spot) return { why: 'too tall to reach from the ground' }
+    if (!spot) return no('too tall to reach from the ground')
     stands.set(log.toString(), spot)
   }
   const lowest = logs[logs.length - 1].y
@@ -954,23 +966,26 @@ function standFor (log, inLogs) {
   return best && best.feet
 }
 
-// The nearest tree Steve can fell completely. Trees he can't are remembered and skipped.
+// The nearest tree Steve can fell completely. Trees he can't are remembered and skipped whole
+// (every log of them), and the search goes on past them: one giant mustn't hide the forest.
+const TREE_SEARCH_ROUNDS = 20
 function nextTree (e, skip) {
   const ids = [...e.targets].map((n) => bot.registry.blocksByName[n]).filter(Boolean).map((b) => b.id)
-  const candidates = bot.findBlocks({
-    matching: ids,
-    useExtraInfo: (block) => !skip.has(block.position.toString()) && mayBreak(block),
-    maxDistance: ERRAND_RADIUS,
-    count: 12
-  })
-  for (const pos of candidates) {
-    if (skip.has(pos.toString())) continue // part of a tree already turned down
-    const tree = treeOf(pos, e)
-    if (tree.logs) return tree
-    console.log(`[body] leaving the tree at ${pos}: ${tree.why}`)
-    skip.add(pos.toString())
-    if (tree.why !== 'not a tree') {
-      for (const [dx, dy, dz] of NEAR) skip.add(pos.offset(dx, dy, dz).toString())
+  for (let round = 0; round < TREE_SEARCH_ROUNDS; round++) {
+    const candidates = bot.findBlocks({
+      matching: ids,
+      useExtraInfo: (block) => !skip.has(block.position.toString()) && mayBreak(block),
+      maxDistance: ERRAND_RADIUS,
+      count: 12
+    })
+    if (!candidates.length) return null
+    for (const pos of candidates) {
+      if (skip.has(pos.toString())) continue // part of a tree already turned down this round
+      const tree = treeOf(pos, e)
+      if (tree.stands) return tree
+      console.log(`[body] leaving the tree at ${pos}: ${tree.why} (${tree.logs.length} logs)`)
+      skip.add(pos.toString())
+      for (const log of tree.logs) skip.add(log.toString())
     }
   }
   return null
