@@ -124,7 +124,7 @@ minecraft-agent/
    - Scouting: stops once the player has the ingredients (`made_from`), at most 2 finds without progress.
    - Archaeology: brush tips when suspicious gravel/sand is broken or uncovered. Night advice is beds or a surface shelter, never caves. Thunderstorms need rain.
 6. **Tuning.** Try the Ministral 3 14B or gpt-oss 20B for adventure planning if 8B feels thin, keeping 8B for fast chat. Tried `ai/mistral` (Mistral 7B v0.3) on 2026-12-02: rejected. Its Docker template writes tool calls as text (0 of 11 actions), and loading it alongside ministral3 ran the 24 GB Mac out of GPU memory.
-7. **Mining.** Send Steve off alone to gather a resource ("Steve, get me 20 bamboo"). He brings it back or puts it in the storage chest. This is the first time Steve breaks blocks. Plan below (2026-12-09).
+7. **Mining.** Send Steve off alone to gather a resource ("Steve, get me 20 bamboo"). He brings it back or puts it in the storage chest. This is the first time Steve breaks blocks. Plan below (2026-12-09). Step 1 done and playtested 2026-12-09: dirt, sand, red sand, gravel, clay and cobblestone, handed over or stored in the storage chest; called back, told to stay, asks for a missing tool and sets off once given one. Lessons from the playtest: dig only the top layer (he dug a 2-deep pit), stone only from outside faces open to the sky (he tunnelled into a crevice), never dig while walking (gouges on a hillside), dry blocks first (underwater digging is 5× slower), and search with the dig rules applied (the nearest few hundred dirt blocks are buried).
 8. **Making.** Steve builds a simple structure (a wall, a bridge) from the resources we've gathered, from fixed templates. Plan below (2026-12-09).
 
 ## Milestone 5 plan: adventures and reactions

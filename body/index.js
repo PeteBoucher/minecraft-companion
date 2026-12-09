@@ -15,6 +15,14 @@
 //                  {id, cmd: "world"} -> time (ticks into the day, 0-23999), raining, thunder, dimension
 //                  {id, cmd: "door", action: "open" | "close"} the nearest door, trapdoor or gate (walks over if needed)
 //                  {id, cmd: "gesture", kind: "nod" | "wave" | "point" | "celebrate", direction?, username?}
+//                  {id, cmd: "gather", item, blocks: [names], count, how: "surface" | "face", protect: [{x, y, z, r}]}
+//                    start an errand: dig the nearest blocks he can reach without leaving a pit (see diggable)
+//                    until he has `count` more of `item`. Answers at once; then
+//                    {type: "errand_progress", item, got, want} and finally {type: "errand_done", reason, item, got, want}
+//                    (reason: done | none_left | need_tool (+block) | hurt | full | died | stopped | error)
+//                  {id, cmd: "stop_work"} end the errand (so does any move command)
+//                  {id, cmd: "deposit", x, y, z, items: [names]} walk to that chest and put those items in
+//                  {id, cmd: "look_target", username} -> the chest or barrel the player is looking at, as `block`
 //   While following (or showing), Steve fights hostile mobs near the player.
 //   Commands with an id get exactly one reply: {type: "result", id, ok, message}.
 //   Movement outcomes arrive later as {type: "goal_reached"} or {type: "path_failed", reason}.
@@ -72,22 +80,16 @@ function startBot () {
       // Back from dying: the old fight is over and the follow goal points at stale entities.
       fighting = null
       retreating = false
+      if (errand) finishErrand('died')
       resume()
       emit({ type: 'spawn', username: bot.username, respawn: true })
       return
     }
     movementsReady = true
-    // Steve is a guest in our world: never break or place blocks while pathing.
-    const moves = new Movements(bot)
-    moves.canDig = false
-    moves.scafoldingBlocks = []
-    moves.maxDropDown = 6 // enough to hop out of a tree; costs a little fall damage
-    // mineflayer-pathfinder 2.4.5 can't path through doors: canOpenDoors only covers fence gates, and
-    // a door's upper half counts as a wall to dig through. So plan as if wooden doors were open
-    // (they count as walk-through, like carpets) and let openDoorsOnTheWay() open them for real.
-    moves.canOpenDoors = true // still useful for fence gates
-    for (const id of woodenDoorIds()) moves.carpets.add(id)
-    bot.pathfinder.setMovements(moves)
+    // Steve is a guest in our world: he never breaks or places blocks while walking. On an errand
+    // he only breaks the blocks he's gathering (see mayBreak); digging his way to them left
+    // gouges and drops all over a hillside.
+    bot.pathfinder.setMovements(makeMoves())
     bot.on('physicsTick', openDoorsOnTheWay)
     noteGatesWeOpen()
     bot.on('physicsTick', watchForStuck)
@@ -111,7 +113,7 @@ function startBot () {
         resume()
         return
       }
-      if (r.status === 'noPath' || r.status === 'timeout') {
+      if ((r.status === 'noPath' || r.status === 'timeout') && !errand) {
         bot.pathfinder.setGoal(null)
         emit({ type: 'path_failed', reason: r.status })
       }
@@ -187,6 +189,20 @@ function watchForDusk () {
   const day = t < DUSK || t >= DAWN
   if (wasDay === true && !day) emit({ type: 'dusk', dimension: bot.game.dimension })
   wasDay = day
+}
+
+function makeMoves () {
+  const moves = new Movements(bot)
+  moves.canDig = false
+  moves.scafoldingBlocks = [] // never places blocks to get somewhere
+  moves.allow1by1towers = false
+  moves.maxDropDown = 6 // enough to hop out of a tree; costs a little fall damage
+  // mineflayer-pathfinder 2.4.5 can't path through doors: canOpenDoors only covers fence gates, and
+  // a door's upper half counts as a wall to dig through. So plan as if wooden doors were open
+  // (they count as walk-through, like carpets) and let openDoorsOnTheWay() open them for real.
+  moves.canOpenDoors = true // still useful for fence gates
+  for (const id of woodenDoorIds()) moves.carpets.add(id)
+  return moves
 }
 
 function woodenDoorIds () {
@@ -337,6 +353,7 @@ function watchForStuck () {
     stuckCheck = null
     console.log('[body] stuck, giving up on this path')
     bot.pathfinder.setGoal(null)
+    if (errand) return // the errand skips that block and tries another
     if (fighting || showing) { fighting = showing = null; resume(); return }
     emit({ type: 'path_failed', reason: 'stuck' })
   }
@@ -601,7 +618,7 @@ const rank = (item) => (item ? WEAPONS.indexOf(item.name) : -1)
 let equipping = false
 let lastWeaponCheck = 0
 function holdBestWeapon () {
-  if (equipping) return
+  if (equipping || errand) return // on an errand he holds the right tool instead
   let best = null
   for (const item of bot.inventory.items()) {
     if (rank(item) !== -1 && (!best || rank(item) < rank(best))) best = item
@@ -698,7 +715,269 @@ function scout (msg) {
   return { ok: true, message: `${name} ${Math.round(d)} blocks away`, found: { kind, name, x: pos.x, y: pos.y, z: pos.z, distance: Math.round(d) } }
 }
 
+// ---- errands: gathering on his own ----
+
+// Natural ground and plants: the only blocks an errand may break, besides its own targets (which
+// must also pass mayBreak). Never ores unless asked for, logs (they could be a house wall) or anything crafted.
+const NATURAL = new Set(['stone', 'deepslate', 'granite', 'diorite', 'andesite', 'tuff', 'calcite', 'dirt',
+  'grass_block', 'coarse_dirt', 'podzol', 'rooted_dirt', 'mud', 'clay', 'sand', 'red_sand', 'gravel', 'sandstone',
+  'red_sandstone', 'snow', 'snow_block', 'short_grass', 'tall_grass', 'fern', 'large_fern', 'dead_bush',
+  'moss_block', 'moss_carpet', 'netherrack'])
+const isNatural = (name) => NATURAL.has(name) || name.endsWith('_leaves')
+// Blocks that mean "players built this": nothing within PROTECT_GAP of one is ever broken.
+// Villages are made of these too, so they're safe as well.
+const BUILT = /_planks|_door|_trapdoor|_fence|_slab|_stairs|_wall|glass|_bed$|chest|barrel|furnace|smoker|crafting_table|torch|lantern|_carpet|_wool$|bricks|_sign|ladder|rail$|_concrete|glazed_terracotta|bookshelf|anvil|campfire|hopper|composter|lectern|cobblestone|smooth_|polished_|chiseled_|cut_|stripped_|farmland|dirt_path|hay_block|bell|scaffolding|flower_pot|_table$|loom|grindstone|stonecutter|cauldron|brewing_stand|beacon|jukebox|note_block|_button|lever|pressure_plate|redstone_(wire|torch|lamp|block)|repeater|comparator|piston|dispenser|dropper|observer|_banner|iron_bars|chain$|candle|shelf|copper_bulb|crafter|spawner/
+const PROTECT_GAP = 2
+const PROTECT_SCAN = 48 // blocks around Steve checked for builds
+const PROTECT_EVERY_MS = 15000
+const ERRAND_RADIUS = 48 // how far from where he is Steve looks for the next block
+const CONTAINERS = new Set(['chest', 'trapped_chest', 'barrel'])
+
+let errand = null // { item, targets: Set of block names, want, start, stop }
+let zones = [] // areas the brain protects (around the storage chest...): { x, y, z, r }
+let nearBuilds = new Set() // "x,y,z" within PROTECT_GAP of a built block
+let protectedAt = 0
+
+function refreshProtection () {
+  const ids = bot.registry.blocksArray.filter((b) => BUILT.test(b.name)).map((b) => b.id)
+  const set = new Set()
+  for (const p of bot.findBlocks({ matching: ids, maxDistance: PROTECT_SCAN, count: 4000 })) {
+    for (let dx = -PROTECT_GAP; dx <= PROTECT_GAP; dx++) {
+      for (let dy = -PROTECT_GAP; dy <= PROTECT_GAP; dy++) {
+        for (let dz = -PROTECT_GAP; dz <= PROTECT_GAP; dz++) set.add(`${p.x + dx},${p.y + dy},${p.z + dz}`)
+      }
+    }
+  }
+  nearBuilds = set
+  protectedAt = Date.now()
+}
+
+function inZone (p) {
+  return zones.some((z) => (p.x - z.x) ** 2 + (p.y - z.y) ** 2 + (p.z - z.z) ** 2 <= z.r * z.r)
+}
+
+// May Steve break this block? Used for the errand's own targets and by the pathfinder for
+// anything in his way.
+function mayBreak (block) {
+  if (!block || !block.position) return false
+  const name = block.name
+  if (!isNatural(name) && !(errand && errand.targets.has(name))) return false
+  if (name.endsWith('_leaves') && String(block.getProperties().persistent) === 'true') return false // player-placed
+  const p = block.position
+  return !nearBuilds.has(`${p.x},${p.y},${p.z}`) && !inZone(p)
+}
+
+function have (item) {
+  return bot.inventory.items().filter((i) => i.name === item).reduce((n, i) => n + i.count, 0)
+}
+
+// An empty slot, or a stack of this item that isn't full yet.
+function roomFor (item) {
+  const stackSize = bot.registry.itemsByName[item]?.stackSize ?? 64
+  return bot.inventory.emptySlotCount() > 0 || bot.inventory.items().some((i) => i.name === item && i.count < stackSize)
+}
+
+// Steve never digs holes he can't walk out of, and never digs into the ground.
+//   surface: only the top layer, one block deep: open sky (or plants) above, and never the block
+//            under one he just dug.
+//   face:    only the outside of a cliff or hill: the air in front of it is open to the sky
+//            (not a crevice or cave), it's no lower than where he started, and it was open before
+//            he got there (so he never tunnels in).
+const SIDES = [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]]
+function diggable (pos, e) {
+  if (e.how === 'face') {
+    if (pos.y < e.startY) return false
+    return SIDES.some(([dx, dy, dz]) => {
+      const front = pos.offset(dx, dy, dz)
+      return !e.dug.has(front.toString()) && openToSky(front)
+    })
+  }
+  const above = bot.blockAt(pos.offset(0, 1, 0))
+  return Boolean(above) && above.boundingBox === 'empty' && !e.dug.has(above.position.toString())
+}
+
+// Air (or plants) all the way up: outside, not under an overhang or in a cave.
+function openToSky (pos) {
+  for (let y = pos.y; y < pos.y + 64; y++) {
+    const b = bot.blockAt(new Vec3(pos.x, y, pos.z))
+    if (!b) return true // above the loaded world
+    if (b.boundingBox !== 'empty' && !b.name.endsWith('_leaves')) return false
+  }
+  return true
+}
+
+// Next to water, or under it: digging there is five times slower (more while swimming).
+function wet (pos) {
+  return [[0, 1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]].some(([dx, dy, dz]) => {
+    const b = bot.blockAt(pos.offset(dx, dy, dz))
+    return b && (b.name === 'water' || String(b.getProperties().waterlogged) === 'true')
+  })
+}
+
+// The nearest block he may dig, on dry land if there's any; underwater only when there isn't.
+function nextTarget (e, skip) {
+  // Checked during the search, not after it: the nearest few hundred dirt blocks are mostly
+  // buried, and filtering those afterwards left nothing ("none left" in a field of grass).
+  const ids = [...e.targets].map((n) => bot.registry.blocksByName[n]).filter(Boolean).map((b) => b.id)
+  const ok = bot.findBlocks({
+    matching: ids, // block types first (quick: whole sections without any are skipped)...
+    useExtraInfo: (block) => !skip.has(block.position.toString()) && diggable(block.position, e) && mayBreak(block),
+    maxDistance: ERRAND_RADIUS,
+    count: 32
+  })
+  return ok.find((pos) => !wet(pos)) || ok[0]
+}
+
+// The right tool for this block if he has one (a shovel for sand, a pickaxe for stone), else
+// his bare hand: never a random block or sugar cane, which is no faster and looks silly.
+async function holdToolFor (block) {
+  const tool = bot.pathfinder.bestHarvestTool(block)
+  const bare = block.digTime(null, false, false, false, [], bot.entity.effects)
+  const quicker = tool && block.digTime(tool.type, false, false, false, [], bot.entity.effects) < bare
+  if (quicker) return bot.equip(tool, 'hand')
+  if (bot.heldItem) return bot.unequip('hand')
+}
+
+async function pickUpDrops (pos) {
+  await sleep(300) // the drop appears a moment after the block breaks
+  const centre = pos.offset(0.5, 0.5, 0.5)
+  const drops = Object.values(bot.entities).filter((en) => en.name === 'item' && en.position.distanceTo(centre) < 4)
+  for (const drop of drops) {
+    if (!bot.entities[drop.id]) continue // already picked up on the way to another
+    const at = drop.position
+    try {
+      await withTimeout(bot.pathfinder.goto(new goals.GoalNear(at.x, at.y, at.z, 1)), 5000)
+    } catch (err) { /* it fell somewhere he can't get to: leave it */ }
+  }
+}
+
+function startErrand (msg) {
+  if (errand) return { ok: false, message: `already gathering ${errand.item.replace(/_/g, ' ')}` }
+  const targets = new Set((msg.blocks || []).filter((n) => bot.registry.blocksByName[n]))
+  if (!targets.size || !bot.registry.itemsByName[msg.item]) return { ok: false, message: `can't gather ${msg.item}` }
+  const want = Math.max(1, Math.min(Number(msg.count) || 1, 64))
+  const how = msg.how === 'face' ? 'face' : 'surface'
+  errand = { item: msg.item, targets, want, how, start: have(msg.item), stop: null, dug: new Set(),
+    startY: Math.floor(bot.entity.position.y) }
+  zones = (msg.protect || []).map((z) => ({ x: Number(z.x), y: Number(z.y), z: Number(z.z), r: Number(z.r) }))
+  following = showing = fighting = null
+  refreshProtection()
+  console.log(`[body] errand: ${want} ${msg.item} from ${[...targets].join(', ')}`)
+  runErrand(errand).catch((err) => finishErrand('error', { error: err.message }))
+  return { ok: true, message: `off to gather ${want} ${msg.item.replace(/_/g, ' ')}` }
+}
+
+async function runErrand (e) {
+  const skip = new Set() // blocks he couldn't get to or break
+  let reported = 0
+  while (errand === e) {
+    if (e.stop) return finishErrand(e.stop)
+    const got = have(e.item) - e.start
+    if (got > reported) {
+      reported = got
+      emit({ type: 'errand_progress', item: e.item, got, want: e.want })
+    }
+    if (got >= e.want) return finishErrand('done')
+    if (bot.health <= RETREAT_HP) return finishErrand('hurt')
+    if (!roomFor(e.item)) return finishErrand('full')
+    if (Date.now() - protectedAt > PROTECT_EVERY_MS) refreshProtection()
+    const pos = nextTarget(e, skip)
+    if (!pos) return finishErrand('none_left')
+    const block = bot.blockAt(pos)
+    const tool = bot.pathfinder.bestHarvestTool(block)
+    if (!block.canHarvest(tool ? tool.type : null)) return finishErrand('need_tool', { block: block.name })
+    try {
+      await withTimeout(bot.pathfinder.goto(new goals.GoalLookAtBlock(pos, bot.world, { reach: 4 })), 30000)
+      if (e.stop) continue
+      const now = bot.blockAt(pos)
+      if (!now || !e.targets.has(now.name) || !mayBreak(now)) { skip.add(pos.toString()); continue }
+      await holdToolFor(now)
+      await bot.dig(now, true)
+      e.dug.add(pos.toString())
+      await pickUpDrops(pos)
+    } catch (err) {
+      if (!e.stop) console.log(`[body] skipping ${block.name} at ${pos}: ${err.message}`)
+      skip.add(pos.toString())
+    }
+  }
+}
+
+function finishErrand (reason, extra = {}) {
+  const e = errand
+  if (!e) return
+  errand = null
+  resume() // standing still, or following whoever just called him back
+  const got = Math.max(0, have(e.item) - e.start)
+  console.log(`[body] errand ${reason}: ${got} of ${e.want} ${e.item}`)
+  emit({ type: 'errand_done', reason, item: e.item, got, want: e.want, ...extra })
+}
+
+function stopErrand () {
+  if (!errand) return { ok: true, message: 'not on an errand' }
+  errand.stop = 'stopped'
+  bot.pathfinder.setGoal(null) // the walk he's on fails at once, and the errand ends
+  return { ok: true, message: `stopped gathering ${errand.item.replace(/_/g, ' ')}` }
+}
+
+// Put Steve's stacks of these items into the chest (or barrel) at x, y, z.
+async function deposit (msg) {
+  const pos = new Vec3(Math.floor(msg.x), Math.floor(msg.y), Math.floor(msg.z))
+  const block = bot.blockAt(pos)
+  if (!block) return { ok: false, message: 'the storage chest is too far away', far: true }
+  if (!CONTAINERS.has(block.name)) return { ok: false, message: `the storage chest is gone (there's ${block.name.replace(/_/g, ' ')} there now)` }
+  following = showing = fighting = null
+  try {
+    await withTimeout(bot.pathfinder.goto(new goals.GoalLookAtBlock(pos, bot.world, { reach: 4 })), 30000)
+  } catch (err) {
+    return { ok: false, message: "couldn't walk to the storage chest", far: true }
+  }
+  const before = Object.fromEntries((msg.items || []).map((n) => [n, have(n)]))
+  const box = await withTimeout(bot.openContainer(bot.blockAt(pos)), 5000)
+  try {
+    for (const name of msg.items || []) {
+      const item = bot.registry.itemsByName[name]
+      if (!item || !before[name]) continue
+      try {
+        await box.deposit(item.id, null, before[name])
+      } catch (err) { /* chest full: keep the rest */ }
+    }
+  } finally {
+    box.close()
+  }
+  const stored = {}
+  const left = {}
+  for (const [name, n] of Object.entries(before)) {
+    if (n - have(name) > 0) stored[name] = n - have(name)
+    if (have(name) > 0) left[name] = have(name)
+  }
+  const list = (o) => Object.entries(o).map(([n, c]) => `${c} ${n.replace(/_/g, ' ')}`).join(', ')
+  if (!Object.keys(stored).length) return { ok: false, message: 'the storage chest is full', stored, left }
+  return { ok: true, message: `put ${list(stored)} in the storage chest` + (Object.keys(left).length ? `; it's full, so Steve still has ${list(left)}` : ''), stored, left }
+}
+
+// The chest (or barrel) a player is looking at, or else the nearest one next to them.
+function lookTarget (msg) {
+  const target = playerEntity(msg.username)
+  if (target.error) return { ok: false, message: target.error }
+  let block = bot.blockAtEntityCursor(target.entity, 6)
+  if (!block || !CONTAINERS.has(block.name)) {
+    const ids = [...CONTAINERS].map((n) => bot.registry.blocksByName[n]).filter(Boolean).map((b) => b.id)
+    const pos = bot.findBlocks({ point: target.entity.position, matching: ids, maxDistance: 4, count: 1 })[0]
+    block = pos ? bot.blockAt(pos) : null
+  }
+  if (!block) return { ok: false, message: `no chest or barrel next to ${target.username}` }
+  const { x, y, z } = block.position
+  return { ok: true, message: `${block.name.replace(/_/g, ' ')} at ${x} ${y} ${z}`, block: { name: block.name, x, y, z } }
+}
+
 function act (msg) {
+  if (errand && ['stay', 'come_to', 'follow', 'show'].includes(msg.cmd)) {
+    errand.stop = 'stopped'
+  }
+  if (msg.cmd === 'gather') return startErrand(msg)
+  if (msg.cmd === 'stop_work') return stopErrand()
+  if (msg.cmd === 'deposit') return deposit(msg)
+  if (msg.cmd === 'look_target') return lookTarget(msg)
   if (msg.cmd === 'stay') {
     following = showing = fighting = null
     bot.pathfinder.setGoal(null)

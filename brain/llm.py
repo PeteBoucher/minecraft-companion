@@ -37,6 +37,8 @@ DECIDE_PROMPT = (
     "Asks how the adventure is going, what step they're on, or about the way to its destination ('which way now?', "
     "'how far now?', 'are we close yet?'): adventure_status. Wants to add or invite someone to the adventure: invite_to_adventure. "
     "Wants to leave or stop the adventure: leave_adventure.\n"
+    "- Sends Steve to gather, dig, collect or fetch a resource for them (get me 20 sand, go dig some dirt): gather. "
+    "Asks what Steve is busy doing on his errand: errand_status. Shows Steve the chest to store things in: set_storage_chest.\n"
     "The speaker is the name at the start of the line; use them as the player unless they name someone else. "
     "Call as few tools as needed. If the line needs none of these, call no tool and reply with the single word: none"
 )

@@ -1,0 +1,38 @@
+# What Steve can be sent to gather on an errand ("Steve, get me 20 sand").
+# Anything not listed here, he can't gather. Diamonds and emeralds are never listed.
+#
+#   blocks: the blocks Steve digs for it (only ones open to air, so he never digs blind)
+#   tool:   the kind of tool he needs (pickaxe, shovel, axe), if any...
+#   tier:   ...and the weakest one that works (wooden, stone, copper, iron); default wooden
+#   rarity: common | uncommon | rare. Sets the daily limit (milestone 7, step 3)
+#   how:    surface (default): only the top layer, one block deep, so Steve never digs a pit;
+#           face: only the outside faces of cliffs and hills (open to the sky, no lower than
+#           where he starts), one block deep: never crevices, caves or tunnels
+#   names:  other words players use for it
+#
+# Milestone 7 starts with surface blocks; trees, caves and ores come in later steps.
+
+items:
+  dirt:
+    blocks: [dirt, grass_block, coarse_dirt]
+    rarity: common
+    names: [soil]
+  sand:
+    blocks: [sand]
+    rarity: common
+  red_sand:
+    blocks: [red_sand]
+    rarity: common
+  gravel:
+    blocks: [gravel]
+    rarity: common
+  cobblestone:
+    blocks: [stone]
+    tool: pickaxe
+    how: face
+    rarity: common
+    names: [cobble, stone]
+  clay_ball:
+    blocks: [clay]
+    rarity: uncommon
+    names: [clay]
