@@ -2,7 +2,7 @@
 
 A small local LLM plays a supporting character on our server. It joins as a real player, follows us around, gives hints for finding resources and items, and runs challenges and short adventures.
 
-Status: **approved 2026-12-01. Milestones 1–5 done and playtested (5 merged 2026-12-03; the shared adventure party is still to be played with two players).** Server switched to offline mode, RCON on, Via mods installed. Next: milestone 6 (tuning).
+Status: **approved 2026-12-01. Milestones 1–5 done and playtested (5 merged 2026-12-03; shared party played with two players 2026-12-09).** Server switched to offline mode, RCON on, Via mods installed. Next: milestone 6 (tuning).
 
 ## Decisions so far
 
@@ -116,7 +116,7 @@ minecraft-agent/
 2. **Hints.** RCON + `where_is`, `find_structure`, `find_biome`, `item_info`, `check_inventory`. ✅ 2026-12-01 (plus: teleports when a player is out of sight or unreachable. Steve was immune to damage at first; since milestone 5 he takes damage, heals and can die, see below)
 3. **Moves.** `come_to`, `follow`, `stay` via mineflayer-pathfinder. ✅ 2026-12-01 (done before 2; Steve never digs or places blocks)
 4. **Challenges.** Templates, progress tracking, rewards, persistence. ✅ 2026-12-02 (playtested; merged): 19 templates in `knowledge/quests.yaml` (collect, defeat, fish, reach a biome or structure; quick and long), one active per player, polled every 5 s, rewards capped at 3 a day per player, Steve's gear tiers after the first 3 completions. Exact quest details are posted as a fixed chat line after Steve's reply because the 8B model garbled counts and invented rewards.
-5. **Adventures.** Multi-step chains with story; unprompted reactions to events. Plan below (2026-12-02). ✅ 2026-12-03 (merged). Playtested: reactions, and a remixed adventure solo from start to reward. Not yet played: a shared party (inviting a second player, adding up progress, both rewarded), the six hand-written chains, leaving, and rewards owed to offline members. Added during playtesting:
+5. **Adventures.** Multi-step chains with story; unprompted reactions to events. Plan below (2026-12-02). ✅ 2026-12-03 (merged). Playtested: reactions, and a remixed adventure solo from start to reward. Shared party played 2026-12-09 with two players on the hand-written `camp_out` ("Camp Under the Stars"): both rewarded, and the second player got their diamonds after rejoining (rewards owed to offline members work). Not yet played: the other five hand-written chains, and leaving a party. Added during playtesting:
    - Doors ("close the door"), time and weather answers with minutes until dark, dev mode auto-restart.
    - Following: leash (teleports when 32+ blocks behind for 8 s), teleports land beside the player facing them, "come here" keeps following, faces whoever chats to him.
    - Fighting: guards within 10 blocks (16 for archers), holds his best weapon, backs off at 4 hearts; swims, kept fed by a Saturation snack, respawns and is leashed back.
