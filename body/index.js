@@ -1223,13 +1223,13 @@ function stopErrand () {
 async function deposit (msg) {
   const pos = new Vec3(Math.floor(msg.x), Math.floor(msg.y), Math.floor(msg.z))
   const block = bot.blockAt(pos)
-  if (!block) return { ok: false, message: 'the storage chest is too far away', far: true }
+  if (!block) return { ok: false, reason: 'far', message: 'the storage chest is too far away' }
   if (!CONTAINERS.has(block.name)) return { ok: false, message: `the storage chest is gone (there's ${block.name.replace(/_/g, ' ')} there now)` }
   following = showing = fighting = null
   try {
     await withTimeout(bot.pathfinder.goto(new goals.GoalLookAtBlock(pos, bot.world, { reach: 4 })), 30000)
   } catch (err) {
-    return { ok: false, message: "couldn't walk to the storage chest", far: true }
+    return { ok: false, reason: 'far', message: "couldn't walk to the storage chest" }
   }
   const before = Object.fromEntries((msg.items || []).map((n) => [n, have(n)]))
   const box = await withTimeout(bot.openContainer(bot.blockAt(pos)), 5000)
