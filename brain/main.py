@@ -48,6 +48,8 @@ ADVENTURE_HOW = ("The exact adventure details are posted right after your reply,
 PROGRESS_HOW = "Cheer them on in one short sentence, saying the numbers or distance exactly."
 DONE_HOW = ("The exact quest and reward are posted right after your reply, so just celebrate in one short sentence; "
             "if you got new gear, show it off.")
+ERRAND_HOW = ("Say only what the errand note says, in one or two short sentences. Don't make up where he's going, "
+              "what he found or saw, or plans to look somewhere else: he does nothing more unless a player asks.")
 RECIPE_HOW = ("The exact recipe is posted in chat right after your reply, so don't spell out the grid: say one "
               "short, excited sentence (the key idea, like 'you need the template you already have').")
 HMM_AFTER_S = 1.5  # a reply taking longer than this gets a thoughtful villager "hrmm"
@@ -148,7 +150,7 @@ async def run() -> None:
                         outcome = "done" if result["ok"] else "FAILED"
                         notes.append(f"Your body: {name} {outcome}, {result['message']}.")
                     elif name in ERRAND_TOOLS:
-                        notes.append(f"Errand: {'' if result['ok'] else 'FAILED, '}{result['message']}.")
+                        notes.append(f"Errand: {'' if result['ok'] else 'FAILED, '}{result['message']}. {ERRAND_HOW}")
                     elif name in CHALLENGE_TOOLS:
                         notes.append(f"Challenge: {result['message']}. {CHALLENGE_HOW.get((name, result['ok']), '')}")
                         say_lines = result.get("say") or []
@@ -203,7 +205,7 @@ async def run() -> None:
             "returned": (f"Steve picked up something {who} dropped", "Tell them in one short sentence what you gave back.",
                          f"Here, {who}, you dropped this!"),
             "adventure": (f"{who}'s adventure moved on", ADVENTURE_HOW, "Onward, adventurers!"),
-            "errand": (f"News about Steve's errand for {who}", "", f"Errand news, {who}!"),  # done, or the next one starting
+            "errand": (f"News about Steve's errand for {who}", ERRAND_HOW, f"Errand news, {who}!"),  # done, or the next one starting
         }[event.kind]
         label = {"returned": "Items", "adventure": "Adventure", "errand": "Errand"}.get(event.kind, "Challenge")
         async with speaking:

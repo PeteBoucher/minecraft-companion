@@ -24,6 +24,9 @@
 //                  {id, cmd: "stop_work"} end the errand (so does any move command)
 //                  {id, cmd: "deposit", x, y, z, items: [names]} walk to that chest and put those items in
 //                  {id, cmd: "look_target", username} -> the chest or barrel the player is looking at, as `block`
+//                  {id, cmd: "craft", items: [names], x?, y?, z?} walk to a crafting table (that one, or the
+//                    nearest) and make the first of these he can, crafting the parts too (logs -> planks -> sticks)
+//                    -> {ok, item} or {ok: false, reason: no_table | far | missing, table?}
 //   While following (or showing), Steve fights hostile mobs near the player.
 //   Commands with an id get exactly one reply: {type: "result", id, ok, message}.
 //   Movement outcomes arrive later as {type: "goal_reached"} or {type: "path_failed", reason}.
@@ -1252,6 +1255,73 @@ async function deposit (msg) {
   return { ok: true, message: `put ${list(stored)} in the storage chest` + (Object.keys(left).length ? `; it's full, so Steve still has ${list(left)}` : ''), stored, left }
 }
 
+// ---- crafting ----
+
+const CRAFT_RADIUS = 32 // a crafting table "nearby"
+const CRAFT_DEPTH = 3 // pickaxe <- sticks <- planks <- logs
+
+// Make `count` of this item at the table, crafting missing parts first. True if he has them now.
+async function craftWithParts (name, count, table, depth) {
+  const item = bot.registry.itemsByName[name]
+  if (!item) return false
+  if (have(name) >= count) return true
+  const ready = bot.recipesFor(item.id, null, count - have(name), table)
+  if (ready.length) {
+    const r = ready[0]
+    await bot.craft(r, Math.ceil((count - have(name)) / r.result.count), table)
+    return have(name) >= count
+  }
+  if (depth <= 0) return false
+  // No recipe he has everything for: try each way to make it, making what's missing for it first.
+  for (const r of bot.recipesAll(item.id, null, table)) {
+    const times = Math.ceil((count - have(name)) / r.result.count)
+    const needs = r.delta.filter((d) => d.count < 0).map((d) => ({ name: bot.registry.items[d.id]?.name, n: -d.count * times }))
+    if (needs.some((d) => !d.name)) continue
+    let ok = true
+    for (const d of needs) {
+      if (!await craftWithParts(d.name, d.n, table, depth - 1)) { ok = false; break }
+    }
+    if (!ok) continue
+    const now = bot.recipesFor(item.id, null, count - have(name), table)
+    if (now.length) {
+      await bot.craft(now[0], Math.ceil((count - have(name)) / now[0].result.count), table)
+      if (have(name) >= count) return true
+    }
+  }
+  return have(name) >= count
+}
+
+async function craft (msg) {
+  let table
+  if (msg.x !== undefined) {
+    table = bot.blockAt(new Vec3(Math.floor(msg.x), Math.floor(msg.y), Math.floor(msg.z)))
+    if (!table) return { ok: false, reason: 'far', message: 'the crafting table is too far away' }
+    if (table.name !== 'crafting_table') return { ok: false, reason: 'no_table', message: 'the crafting table is gone' }
+  } else {
+    table = bot.findBlock({ matching: bot.registry.blocksByName.crafting_table.id, maxDistance: CRAFT_RADIUS })
+    if (!table) return { ok: false, reason: 'no_table', message: 'there is no crafting table nearby' }
+  }
+  const where = { x: table.position.x, y: table.position.y, z: table.position.z }
+  following = showing = fighting = null
+  try {
+    await withTimeout(bot.pathfinder.goto(new goals.GoalLookAtBlock(table.position, bot.world, { reach: 4 })), 30000)
+  } catch (err) {
+    return { ok: false, reason: 'far', message: "couldn't walk to the crafting table", table: where }
+  }
+  table = bot.blockAt(table.position)
+  for (const name of msg.items || []) {
+    try {
+      if (await craftWithParts(name, 1, table, CRAFT_DEPTH)) {
+        console.log(`[body] crafted ${name}`)
+        return { ok: true, item: name, message: `made a ${name.replace(/_/g, ' ')} at the crafting table`, table: where }
+      }
+    } catch (err) {
+      console.log(`[body] crafting ${name} failed: ${err.message}`)
+    }
+  }
+  return { ok: false, reason: 'missing', message: "hasn't got the materials", table: where }
+}
+
 // The chest (or barrel) a player is looking at, or else the nearest one next to them.
 function lookTarget (msg) {
   const target = playerEntity(msg.username)
@@ -1274,6 +1344,7 @@ function act (msg) {
   if (msg.cmd === 'gather') return startErrand(msg)
   if (msg.cmd === 'stop_work') return stopErrand()
   if (msg.cmd === 'deposit') return deposit(msg)
+  if (msg.cmd === 'craft') return craft(msg)
   if (msg.cmd === 'look_target') return lookTarget(msg)
   if (msg.cmd === 'stay') {
     following = showing = fighting = null

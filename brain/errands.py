@@ -30,6 +30,8 @@ NEVER = {"diamond", "emerald", "diamond_ore", "emerald_ore", "deepslate_diamond_
 MAX_COUNT = 64  # one stack per errand
 DAILY_LIMIT = {"common": 256, "uncommon": 64, "rare": 16}  # per item per day, for everyone together
 MAX_QUEUE = 8
+CRAFTABLE = ("stone", "wooden")  # tool materials Steve makes himself at a crafting table, best first
+WOOD_FOR_A_TOOL = 3  # logs: enough planks and sticks for any wooden or stone tool
 ERRAND_MAX_S = 600  # he comes back with what he has after 10 minutes
 WAIT_FOR_TOOL_S = 300  # an errand he couldn't start for want of a tool starts by itself if he's given one this soon
 STORAGE_ZONE = 8  # blocks around the storage chest Steve never digs
@@ -38,12 +40,18 @@ WALK_BACK_S = 30  # how long to wait for him to walk over before handing things 
 # Mining level of each tool material: a stone pickaxe mines what a wooden one does, and iron.
 TIER = {"wooden": 0, "golden": 0, "stone": 1, "copper": 1, "iron": 2, "diamond": 3, "netherite": 4}
 WHY = {
-    "none_left": "he couldn't find any more nearby",
+    "none_left": "he couldn't find any more nearby",  # see NONE_LEFT for why, by how he gathers it
     "need_tool": "he hasn't got the right tool",
     "hurt": "he got hurt and came away to heal",
     "full": "his pockets are full (a player can ask for their stuff back to make room)",
     "died": "he was knocked out (he keeps his things)",
     "error": "something went wrong",
+}
+NONE_LEFT = {  # what "none left" means for each way of gathering, so players know where to take him
+    "surface": "there's none left on the surface within about 48 blocks (he only takes the top layer, never digs pits)",
+    "face": ("there's no bare cliff or hillside within about 48 blocks (he only takes stone from faces open to the "
+             "sky, never from caves, pits or under the ground): take him somewhere with a bare cliff"),
+    "tree": "there are no more trees he can fell within about 48 blocks (he leaves giant trees he can't reach the top of)",
 }
 
 
@@ -224,6 +232,8 @@ class Errand:
     staying: bool = False  # told to stop and stay: he keeps what he has until someone asks
     timed_out: bool = False
     day: str = ""  # the day it counts towards the daily limit
+    # Wood for a tool: he keeps what he gathers, makes the tool, then does this errand (player, item, count, deliver)
+    then: tuple[str, str, int, str] | None = None
 
 
 def _fail(message: str) -> dict:
@@ -239,6 +249,7 @@ class Errands:
         self.current: Errand | None = None
         self._finishing = False  # handing over the last errand's haul: the next one waits for that
         self._needs_tool: tuple[str, str, int, str, float] | None = None  # (player, item, count, deliver, when)
+        self._table: dict | None = None  # the crafting table he last used: {x, y, z}
         self._come_to: Callable[[str], Awaitable[dict]] | None = None
         self._give_back: Callable[..., Awaitable[dict]] | None = None
 
@@ -285,10 +296,6 @@ class Errands:
         if deliver == "chest" and self._store.storage() is None:
             return _fail("there's no storage chest yet: someone has to look at a chest and say 'Steve, this is the "
                          "storage chest' first (or he can bring it to them instead)")
-        if what.tool and not any(what.can_use(s.item) for s in await self._game.bot_items()):
-            self._needs_tool = (player, item, count, deliver, self._clock())
-            return _fail(f"to gather {what.name} Steve needs {what.tool_name()}, and he hasn't got one. Ask "
-                         f"{self._call(player)} to throw him one (and say it's for him to keep)")
         limit = self._limit_note(what, count, left - count, trimmed)
         if self.busy:
             if len(self._store.queue()) >= MAX_QUEUE:
@@ -296,30 +303,83 @@ class Errands:
             place = self._store.enqueue(player, what.item, count, "chest" if deliver == "chest" else "me")
             doing = (f"the {self.current.what.name} for {self._call(self.current.player)}" if self.current
                      else "handing over his last errand")
+            tool = ""
+            if what.tool and not await self._has_tool(what):
+                tool = (f" He'll need {what.tool_name()} for it: he'll make one at a crafting table if there's one "
+                        "near, or someone can give him one.")
             return {"ok": True, "message": f"Steve keeps going with {doing} first. {count} {what.name} for "
                                            f"{self._call(player)} is number {place} in his queue: he starts it by "
-                                           f"himself after that, not now. {limit}"}
-        result = await self._begin(player, what, count, deliver)
+                                           f"himself after that, not now.{tool} {limit}"}
+        result = await self._set_off(player, what, count, deliver)
         if result["ok"]:
             result["message"] += f". {limit}"
         return result
 
-    async def _begin(self, player: str, what: Gatherable, count: int, deliver: str) -> dict:
+    async def _has_tool(self, what: Gatherable) -> bool:
+        return not what.tool or any(what.can_use(s.item) for s in await self._game.bot_items())
+
+    async def _set_off(self, player: str, what: Gatherable, count: int, deliver: str) -> dict:
+        """Starts an errand, first making the tool it needs if he hasn't got one: at a crafting table
+        near him, from what he carries, or from wood he chops for it first."""
+        if await self._has_tool(what):
+            return await self._begin(player, what, count, deliver)
+        made = await self._make_tool(what)
+        if made["ok"]:
+            result = await self._begin(player, what, count, deliver)
+            if result["ok"]:
+                result["message"] = f"Steve {made['message']} first. {result['message']}"
+            return result
+        if made.get("reason") == "missing":
+            wood = self._book.find("logs")
+            if wood and self.left_today(wood) >= WOOD_FOR_A_TOOL:
+                return await self._begin(player, wood, WOOD_FOR_A_TOOL, "me", then=(player, what.item, count, deliver))
+        self._needs_tool = (player, what.item, count, deliver, self._clock())
+        why = ("there's no crafting table near him to make one" if made.get("reason") == "no_table"
+               else "he can't make one himself")
+        return _fail(f"to gather {what.name} Steve needs {what.tool_name()}, and he hasn't got one ({why}). Ask "
+                     f"{self._call(player)} to throw him one (and say it's for him to keep)"
+                     + (", or to put a crafting table near him" if made.get("reason") == "no_table" else ""))
+
+    async def _make_tool(self, what: Gatherable) -> dict:
+        """Crafts the best tool for this he can at a crafting table: the one he used last, or the nearest."""
+        items = [f"{m}_{what.tool}" for m in CRAFTABLE if TIER[m] >= TIER[what.tier]]
+        if not what.tool or not items:
+            return {"ok": False, "reason": "cant", "message": "he can't make that tool"}
+        result = await self._body.request("craft", timeout=90.0, items=items, **(self._table or {}))
+        if not result["ok"] and result.get("reason") == "far" and self._table:
+            await self._game.teleport_bot_near(self._table["x"], self._table["y"], self._table["z"])
+            await asyncio.sleep(1.5)  # let the bot's client load the area
+            result = await self._body.request("craft", timeout=90.0, items=items, **self._table)
+        if result.get("reason") == "no_table":
+            self._table = None
+        elif result.get("table"):
+            self._table = {k: int(result["table"][k]) for k in ("x", "y", "z")}
+        log.info("crafting %s: %s", items, result.get("message"))
+        return result
+
+    async def _begin(self, player: str, what: Gatherable, count: int, deliver: str,
+                     then: tuple[str, str, int, str] | None = None) -> dict:
         """Sends the body off on an errand that has passed all the checks."""
         protect = []
         if (chest := self._store.storage()) is not None:
             protect.append({"x": chest[0], "y": chest[1], "z": chest[2], "r": STORAGE_ZONE})
         # Set before asking the body: it can finish (nothing to dig, no room) before it even answers.
         self.current = Errand(player, what, count, "chest" if deliver == "chest" else "me", self._clock(),
-                              day=self._today())
+                              day=self._today(), then=then)
         result = await self._body.request("gather", item=what.item, items=list(what.counts), blocks=list(what.blocks),
                                           count=count, how=what.how, protect=protect)
         if not result["ok"]:
             if self.current and self.current.what is what:
                 self.current = None
             return _fail(f"Steve couldn't set off: {result['message']}")
+        log.info("errand for %s: %d %s -> %s%s", player, count, what.item, deliver, f" then {then}" if then else "")
+        if then:
+            later = self._book.find(then[1])
+            return {"ok": True, "message": f"Steve hasn't got {later.tool_name()} for the {later.name}, so he's off to "
+                                           f"chop {count} logs to make one at the crafting table; then he'll gather "
+                                           f"{then[2]} {later.name} for {self._call(then[0])}. He's left "
+                                           f"{self._call(player)}'s side for now"}
         where = "put them in the storage chest" if deliver == "chest" else f"bring them back to {self._call(player)}"
-        log.info("errand for %s: %d %s -> %s", player, count, what.item, deliver)
         return {"ok": True, "message": f"Steve is heading off on his own to gather {count} {what.name}, then he'll "
                                        f"{where}. He's left {self._call(player)}'s side for now"}
 
@@ -384,6 +444,9 @@ class Errands:
         else:
             minutes = round((self._clock() - e.started) / 60)
             parts = [f"Steve is gathering {e.count} {e.what.name} for {self._call(e.player)} ({minutes} min so far)"]
+            if e.then and (later := self._book.find(e.then[1])):
+                parts[0] += (f": wood to make {later.tool_name()} at the crafting table, for {e.then[2]} {later.name} "
+                             "after")
         if waiting:
             listed = ", then ".join(self._describe(q) for q in waiting)
             parts.append(f"waiting in his queue: {listed}"
@@ -437,9 +500,7 @@ class Errands:
         count = min(q.count, self.left_today(what))
         if count <= 0:
             return _fail(f"he's gathered all the {what.name} he will today")
-        if what.tool and not any(what.can_use(s.item) for s in await self._game.bot_items()):
-            return _fail(f"he needs {what.tool_name()} and hasn't got one")
-        return await self._begin(q.player, what, count, q.deliver)
+        return await self._set_off(q.player, what, count, q.deliver)
 
     async def on_body(self, event: dict) -> list[Event]:
         """The body's errand events. Progress is only logged; the end of an errand is delivered."""
@@ -465,15 +526,20 @@ class Errands:
         got, reason = int(event.get("got", 0)), str(event.get("reason", ""))
         if got:
             self._store.add_gathered(e.day or self._today(), e.what.limit_key, got)
+        if e.then:
+            return await self._after_wood(e, got, reason)
         if reason == "stopped" and e.timed_out:
             why = "it was taking too long"
         elif reason == "stopped":
             why = "he was told to stop" if e.staying else "he was called back"
+        elif reason == "none_left":
+            why = NONE_LEFT[e.what.how]
         else:
             why = WHY.get(reason, "")
         if reason == "need_tool":
             why = f"{event.get('block', 'that').replace('_', ' ')} needs {e.what.tool_name() if e.what.tool else 'a better tool'}"
         summary = (f"gathered all {got} {e.what.name}" if reason == "done"
+                   else f"found none because {why}" if got == 0 and reason == "none_left"
                    else f"stopped after {got} of {e.count} {e.what.name} because {why}")
         if e.what.how == "tree":
             summary += self._trees(event)
@@ -494,6 +560,26 @@ class Errands:
         handed = await self._hand_over(to, e.what.counts)
         return [Event(to, "errand", f"Steve's errand for {self._call(e.player)}: he {summary}. {handed}. "
                                     "Tell them in one short sentence.")]
+
+    async def _after_wood(self, e: Errand, got: int, reason: str) -> list[Event]:
+        """He chopped wood for a tool: he keeps it, makes the tool, and sets off on the errand that needed it."""
+        player, item, count, deliver = e.then
+        what = self._book.find(item)
+        tell = " Tell them in one short sentence."
+        if reason == "stopped":
+            self._store.enqueue(player, item, count, deliver)
+            return [Event(player, "errand", f"Steve stopped chopping wood for {what.tool_name()}; the {count} "
+                                            f"{what.name} for {self._call(player)} waits in his queue.{tell}")]
+        made = await self._make_tool(what)
+        if not made["ok"]:
+            self._needs_tool = (player, item, count, deliver, self._clock())
+            why = WHY.get(reason, "") if reason != "done" else made["message"]
+            return [Event(player, "errand", f"Steve chopped {got} logs for {what.tool_name()} but couldn't make one "
+                                            f"({why}), so he can't gather the {what.name} for {self._call(player)}. "
+                                            f"They could give him one to keep.{tell}")]
+        result = await self._begin(player, what, min(count, self.left_today(what)), deliver)
+        return [Event(player, "errand", f"Steve chopped wood and {made['message']}. "
+                                        f"{result['message'] if result['ok'] else 'But ' + result['message']}.{tell}")]
 
     @staticmethod
     def _trees(event: dict) -> str:
