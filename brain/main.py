@@ -29,7 +29,7 @@ from .tools import Toolbox, tool_schemas
 log = logging.getLogger("brain")
 PLAYER_COOLDOWN_S = 3.0
 BODY_TOOLS = {"come_to", "follow", "stay", "use_door"}
-ERRAND_TOOLS = {"gather", "errand_status", "set_storage_chest"}
+ERRAND_TOOLS = {"gather", "errand_status", "set_storage_chest", "carry_on_errands", "forget_errands"}
 CHALLENGE_TOOLS = {"start_challenge", "check_challenge", "give_up_challenge",
                    "start_adventure", "adventure_status", "invite_to_adventure", "leave_adventure"}
 STARTS_HELPING = {"start_challenge", "start_adventure"}  # Steve follows the asker and scouts for them
@@ -203,7 +203,7 @@ async def run() -> None:
             "returned": (f"Steve picked up something {who} dropped", "Tell them in one short sentence what you gave back.",
                          f"Here, {who}, you dropped this!"),
             "adventure": (f"{who}'s adventure moved on", ADVENTURE_HOW, "Onward, adventurers!"),
-            "errand": (f"Steve finished an errand for {who}", "", f"Errand done, {who}!"),
+            "errand": (f"News about Steve's errand for {who}", "", f"Errand news, {who}!"),  # done, or the next one starting
         }[event.kind]
         label = {"returned": "Items", "adventure": "Adventure", "errand": "Errand"}.get(event.kind, "Challenge")
         async with speaking:
@@ -243,7 +243,9 @@ async def run() -> None:
                     log.info("leash -> %s", caught_up)
                 if await game.feed_bot():
                     log.info("Steve had a snack")
-                await errands.tick()
+                for started in await errands.tick():
+                    log.info("errand: %s", started.message)
+                    await announce(started)
             except Exception:
                 log.exception("leash check failed")
             try:

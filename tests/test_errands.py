@@ -53,7 +53,7 @@ def make(answers=None, body=None, storage=None):
         store.set_storage(*storage, "BuilderAlex")
     clock = Clock()
     errands = Errands(GatherBook.load(), store, body or FakeBody(), Game(rcon, "Steve"),
-                      call=lambda n: {"BuilderAlex": "Alex"}.get(n, n), clock=clock)
+                      call=lambda n: {"BuilderAlex": "Alex"}.get(n, n), clock=clock, today=lambda: "2026-12-09")
     moves, given = [], []
 
     async def come_to(player):
@@ -128,10 +128,13 @@ def test_counts_are_capped_at_a_stack():
     assert body.requests[0][1]["count"] == 64
 
 
-def test_one_errand_at_a_time():
-    errands, *_ = make()
+def test_a_second_errand_joins_the_queue():
+    errands, *_ = make(body=FakeBody())
     run(errands.start("BuilderAlex", "sand", 5, "me"))
-    assert not run(errands.start("BuilderAlex", "dirt", 5, "me"))["ok"]
+    result = run(errands.start("BuilderAlex", "dirt", 5, "me"))
+    assert result["ok"] and "number 1 in his queue" in result["message"] and "not now" in result["message"]
+    assert [b for b, _ in errands._body.requests].count("gather") == 1  # only the first one set off
+    assert "then" not in errands.status()["message"] and "5 dirt for Alex" in errands.status()["message"]
 
 
 def test_steve_asks_for_a_pickaxe_before_digging_stone():
@@ -338,3 +341,166 @@ def test_tree_logs_go_in_the_chest_together():
     run(errands.on_body({"type": "errand_done", "reason": "done", "item": "logs", "got": 14, "want": 14, "trees": 2}))
     deposit = next(p for c, p in body.requests if c == "deposit")
     assert "oak_log" in deposit["items"] and "birch_log" in deposit["items"]
+
+
+DONE_SAND = {"type": "errand_done", "reason": "done", "got": 5, "item": "sand"}
+
+
+def test_the_next_errand_starts_when_the_last_is_handed_over():
+    body = FakeBody()
+    errands, *_ = make(body=body)
+    run(errands.start("BuilderAlex", "sand", 5, "me"))
+    run(errands.start("BuilderAlex", "dirt", 7, "me"))
+    run(errands.on_body(DONE_SAND))
+    events = run(errands.tick())
+    assert len(events) == 1 and "7 dirt" in events[0].message
+    gathers = [p for c, p in body.requests if c == "gather"]
+    assert [g["item"] for g in gathers] == ["sand", "dirt"] and gathers[1]["count"] == 7
+    assert errands.current.what.item == "dirt" and not errands._store.queue()
+
+
+def test_nothing_starts_while_he_is_handing_over():
+    errands, *_ = make()
+    run(errands.start("BuilderAlex", "sand", 5, "me"))
+    run(errands.start("BuilderAlex", "dirt", 7, "me"))
+    errands.current, errands._finishing = None, True
+    assert run(errands.tick()) == [] and len(errands._store.queue()) == 1
+
+
+def test_called_back_the_queue_waits_until_carry_on():
+    errands, *_ = make()
+    run(errands.start("BuilderAlex", "sand", 5, "me"))
+    run(errands.start("BuilderAlex", "dirt", 7, "me"))
+    run(errands.recall("BuilderAlex"))
+    run(errands.on_body({**DONE_SAND, "reason": "stopped"}))
+    assert run(errands.tick()) == [] and "paused" in errands.status()["message"]
+    assert "7 dirt" in errands.carry_on()["message"]
+    assert len(run(errands.tick())) == 1 and errands.current.what.item == "dirt"
+
+
+def test_forget_clears_the_queue_but_not_the_errand_hes_on():
+    errands, *_ = make()
+    run(errands.start("BuilderAlex", "sand", 5, "me"))
+    run(errands.start("BuilderAlex", "dirt", 7, "me"))
+    run(errands.start("BuilderAlex", "gravel", 3, "me"))
+    assert "2 errands" in errands.forget()["message"]
+    assert errands.current.what.item == "sand" and not errands._store.queue()
+
+
+def test_the_queue_is_kept_between_restarts(tmp_path):
+    store = ErrandStore(tmp_path / "e.sqlite")
+    store.enqueue("BuilderAlex", "sand", 5, "me")
+    store.paused = True
+    again = ErrandStore(tmp_path / "e.sqlite")
+    assert [(q.item, q.count) for q in again.queue()] == [("sand", 5)] and again.paused
+
+
+def test_the_queue_has_a_limit():
+    errands, *_ = make()
+    run(errands.start("BuilderAlex", "sand", 1, "me"))
+    for _ in range(8):
+        assert run(errands.start("BuilderAlex", "dirt", 1, "me"))["ok"]
+    assert "8 errands waiting" in run(errands.start("BuilderAlex", "dirt", 1, "me"))["message"]
+
+
+def test_a_queued_errand_whose_player_left_is_dropped():
+    errands, rcon, *_ = make()
+    run(errands.start("BuilderAlex", "sand", 5, "me"))
+    run(errands.start("BuilderAlex", "dirt", 7, "me"))
+    run(errands.on_body(DONE_SAND))
+    rcon.answers["list"] = "There are 1 of a max of 20 players online: Steve"
+    assert run(errands.tick()) == [] and errands.current is None and not errands._store.queue()
+
+
+def test_a_queued_errand_without_its_tool_is_dropped_with_a_reason():
+    errands, rcon, *_ = make(answers={"data get entity Steve Inventory": PICKAXE})
+    run(errands.start("BuilderAlex", "sand", 5, "me"))
+    run(errands.start("BuilderAlex", "cobblestone", 5, "me"))
+    run(errands.on_body(DONE_SAND))
+    rcon.answers["data get entity Steve Inventory"] = NOTHING  # the pickaxe broke
+    events = run(errands.tick())
+    assert len(events) == 1 and "needs a pickaxe" in events[0].message and errands.current is None
+
+
+def test_given_a_tool_while_busy_the_waiting_errand_joins_the_queue():
+    errands, rcon, *_ = make(answers={"data get entity Steve Inventory": NOTHING})
+    run(errands.start("BuilderAlex", "sand", 5, "me"))
+    assert not run(errands.start("BuilderAlex", "cobblestone", 5, "me"))["ok"]
+    rcon.answers["data get entity Steve Inventory"] = PICKAXE
+    result = run(errands.got_tool())
+    assert result["ok"] and "queue" in result["message"]
+
+
+# ---- daily limits ----
+
+def test_each_rarity_has_its_own_daily_limit():
+    book = GatherBook.load()
+    assert book.find("sand").daily_limit == 256 and book.find("clay").daily_limit == 64
+
+
+def test_the_limit_shrinks_with_what_he_gathers_and_has_promised():
+    errands, *_ = make()
+    clay = errands._book.find("clay")
+    assert errands.left_today(clay) == 64
+    result = run(errands.start("BuilderAlex", "clay", 40, "me"))
+    assert "24 more clay ball today" in result["message"]
+    run(errands.on_body({"type": "errand_done", "reason": "done", "got": 40}))
+    assert errands.left_today(clay) == 24 and errands._store.gathered("2026-12-09", "clay_ball") == 40
+
+
+def test_asking_for_more_than_is_left_gets_what_is_left():
+    errands, *_ = make()
+    errands._store.add_gathered("2026-12-09", "clay_ball", 60)
+    result = run(errands.start("BuilderAlex", "clay", 20, "me"))
+    assert result["ok"] and errands.current.count == 4 and "Only 4, because" in result["message"]
+
+
+def test_none_left_today_means_no():
+    errands, *_ = make()
+    errands._store.add_gathered("2026-12-09", "clay_ball", 64)
+    result = run(errands.start("BuilderAlex", "clay", 5, "me"))
+    assert not result["ok"] and "tomorrow" in result["message"] and errands.current is None
+
+
+def test_a_new_day_starts_afresh():
+    errands, *_ = make()
+    errands._store.add_gathered("2026-12-08", "clay_ball", 64)
+    assert errands.left_today(errands._book.find("clay")) == 64
+
+
+def test_queued_errands_count_against_the_limit():
+    errands, *_ = make()
+    run(errands.start("BuilderAlex", "clay", 30, "me"))
+    run(errands.start("BuilderAlex", "clay", 30, "me"))
+    assert errands.left_today(errands._book.find("clay")) == 4
+
+
+def test_all_wood_shares_one_limit():
+    errands, *_ = make()
+    errands._store.add_gathered("2026-12-09", "logs", 250)
+    assert errands.left_today(errands._book.find("oak logs")) == 6
+    assert errands.left_today(errands._book.find("wood")) == 6
+
+
+def test_when_one_ends_he_says_what_is_still_queued():
+    errands, *_ = make()
+    run(errands.start("BuilderAlex", "sand", 5, "me"))
+    run(errands.start("BuilderAlex", "dirt", 7, "me"))
+    run(errands.recall("BuilderAlex"))
+    events = run(errands.on_body({**DONE_SAND, "reason": "stopped"}))
+    assert "Still in his queue: 7 dirt for Alex" in events[0].message and "carry on" in events[0].message
+
+
+def test_whats_next_without_an_adventure_tells_the_errand_queue():
+    errands, rcon, *_ = make()
+    run(errands.start("BuilderAlex", "sand", 5, "me"))
+    run(errands.start("BuilderAlex", "dirt", 7, "me"))
+
+    class NoAdventure:
+        async def status(self, player):
+            return {"ok": False, "message": "no adventure"}
+
+    toolbox = Toolbox(FakeBody(), Game(rcon, "Steve"), Knowledge.load(), errands=errands)
+    toolbox._adventures = NoAdventure()
+    result = run(toolbox.run("adventure_status", {}, "BuilderAlex"))
+    assert "7 dirt for Alex" in result["message"]

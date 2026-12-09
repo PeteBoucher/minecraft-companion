@@ -1,5 +1,6 @@
 """Errands: a player sends Steve off on his own to gather something ("Steve, get me 20 sand"),
-and he brings it back or puts it in the storage chest.
+and he brings it back or puts it in the storage chest. Errands queue (one at a time, in order),
+and Steve has one daily limit per item, shared by everyone, that shrinks with how rare it is.
 
 The body does the walking and digging. Here we check what he may gather (knowledge/gather.yaml),
 whether he has the tool for it, remember the storage chest, and finish the job when the body
@@ -11,7 +12,7 @@ import re
 import sqlite3
 import time
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Protocol
 
@@ -27,6 +28,8 @@ DEFAULT_DB = Path(__file__).parent.parent / "data" / "errands.sqlite"
 NEVER = {"diamond", "emerald", "diamond_ore", "emerald_ore", "deepslate_diamond_ore", "deepslate_emerald_ore",
          "diamond_block", "emerald_block"}  # players find these themselves
 MAX_COUNT = 64  # one stack per errand
+DAILY_LIMIT = {"common": 256, "uncommon": 64, "rare": 16}  # per item per day, for everyone together
+MAX_QUEUE = 8
 ERRAND_MAX_S = 600  # he comes back with what he has after 10 minutes
 WAIT_FOR_TOOL_S = 300  # an errand he couldn't start for want of a tool starts by itself if he's given one this soon
 STORAGE_ZONE = 8  # blocks around the storage chest Steve never digs
@@ -62,6 +65,15 @@ class Gatherable:
     def name(self) -> str:
         return self.item.replace("_", " ")
 
+    @property
+    def limit_key(self) -> str:
+        """What the daily limit counts against: all wood shares one ('logs' and 'oak logs' alike)."""
+        return "logs" if self.how == "tree" else self.item
+
+    @property
+    def daily_limit(self) -> int:
+        return DAILY_LIMIT[self.rarity]
+
     def tool_name(self) -> str:
         return f"a {self.tool}" + ("" if self.tier == "wooden" else f" ({self.tier} or better)")
 
@@ -82,6 +94,7 @@ class GatherBook:
                 raise ValueError(f"{key}: diamonds and emeralds can't be gathered by Steve")
             tier = entry.get("tier", "wooden")
             assert tier in TIER, f"{key}: unknown tier {tier}"
+            assert entry.get("rarity", "common") in DAILY_LIMIT, f"{key}: unknown rarity {entry.get('rarity')}"
             how = entry.get("how", "surface")
             assert how in ("surface", "face", "tree"), f"{key}: unknown way to dig {how}"
             self.items[key] = Gatherable(key, tuple(entry["blocks"]), entry.get("tool"), tier,
@@ -106,8 +119,17 @@ class GatherBook:
         return sorted(g.name for g in self.items.values())
 
 
+@dataclass
+class Queued:
+    id: int
+    player: str
+    item: str
+    count: int
+    deliver: str
+
+
 class ErrandStore:
-    """The storage chest, kept between restarts."""
+    """The storage chest, the errand queue and what Steve gathered each day, kept between restarts."""
 
     def __init__(self, path: Path | str = DEFAULT_DB):
         if path != ":memory:":
@@ -120,6 +142,18 @@ class ErrandStore:
                 set_by TEXT NOT NULL,
                 set_at REAL NOT NULL
             )""")
+        self._db.execute("""
+            CREATE TABLE IF NOT EXISTS queue (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                player TEXT NOT NULL, item TEXT NOT NULL, count INTEGER NOT NULL, deliver TEXT NOT NULL,
+                added REAL NOT NULL
+            )""")
+        self._db.execute("""
+            CREATE TABLE IF NOT EXISTS gathered (
+                day TEXT NOT NULL, key TEXT NOT NULL, count INTEGER NOT NULL,
+                PRIMARY KEY (day, key)
+            )""")
+        self._db.execute("CREATE TABLE IF NOT EXISTS flags (name TEXT PRIMARY KEY, value INTEGER NOT NULL)")
         self._db.commit()
 
     def storage(self) -> tuple[int, int, int] | None:
@@ -129,6 +163,49 @@ class ErrandStore:
     def set_storage(self, x: int, y: int, z: int, player: str) -> None:
         self._db.execute("INSERT OR REPLACE INTO storage (id, x, y, z, set_by, set_at) VALUES (1, ?, ?, ?, ?, ?)",
                          (x, y, z, player, time.time()))
+        self._db.commit()
+
+    # ---- the queue ----
+
+    def queue(self) -> list[Queued]:
+        rows = self._db.execute("SELECT id, player, item, count, deliver FROM queue ORDER BY id").fetchall()
+        return [Queued(*row) for row in rows]
+
+    def enqueue(self, player: str, item: str, count: int, deliver: str) -> int:
+        """Adds to the end; returns its place in the queue (1 is next)."""
+        self._db.execute("INSERT INTO queue (player, item, count, deliver, added) VALUES (?, ?, ?, ?, ?)",
+                         (player, item, count, deliver, time.time()))
+        self._db.commit()
+        return len(self.queue())
+
+    def dequeue(self, queued_id: int) -> None:
+        self._db.execute("DELETE FROM queue WHERE id = ?", (queued_id,))
+        self._db.commit()
+
+    def clear_queue(self) -> int:
+        n = self._db.execute("DELETE FROM queue").rowcount
+        self._db.commit()
+        return n
+
+    @property
+    def paused(self) -> bool:
+        row = self._db.execute("SELECT value FROM flags WHERE name = 'paused'").fetchone()
+        return bool(row and row[0])
+
+    @paused.setter
+    def paused(self, value: bool) -> None:
+        self._db.execute("INSERT OR REPLACE INTO flags (name, value) VALUES ('paused', ?)", (int(value),))
+        self._db.commit()
+
+    # ---- daily limits ----
+
+    def gathered(self, day: str, key: str) -> int:
+        row = self._db.execute("SELECT count FROM gathered WHERE day = ? AND key = ?", (day, key)).fetchone()
+        return row[0] if row else 0
+
+    def add_gathered(self, day: str, key: str, count: int) -> None:
+        self._db.execute("INSERT INTO gathered (day, key, count) VALUES (?, ?, ?) "
+                         "ON CONFLICT (day, key) DO UPDATE SET count = count + excluded.count", (day, key, count))
         self._db.commit()
 
 
@@ -146,6 +223,7 @@ class Errand:
     bring_to: str | None = None  # called back: hand what he has to this player
     staying: bool = False  # told to stop and stay: he keeps what he has until someone asks
     timed_out: bool = False
+    day: str = ""  # the day it counts towards the daily limit
 
 
 def _fail(message: str) -> dict:
@@ -154,9 +232,12 @@ def _fail(message: str) -> dict:
 
 class Errands:
     def __init__(self, book: GatherBook, store: ErrandStore, body: Body, game: Game,
-                 call: Callable[[str], str] = lambda n: n, clock: Callable[[], float] = time.monotonic):
+                 call: Callable[[str], str] = lambda n: n, clock: Callable[[], float] = time.monotonic,
+                 today: Callable[[], str] = lambda: time.strftime("%Y-%m-%d")):
         self._book, self._store, self._body, self._game, self._call, self._clock = book, store, body, game, call, clock
+        self._today = today
         self.current: Errand | None = None
+        self._finishing = False  # handing over the last errand's haul: the next one waits for that
         self._needs_tool: tuple[str, str, int, str, float] | None = None  # (player, item, count, deliver, when)
         self._come_to: Callable[[str], Awaitable[dict]] | None = None
         self._give_back: Callable[..., Awaitable[dict]] | None = None
@@ -167,17 +248,40 @@ class Errands:
 
     @property
     def busy(self) -> bool:
-        return self.current is not None
+        return self.current is not None or self._finishing
+
+    @property
+    def has_work(self) -> bool:
+        return self.busy or bool(self._store.queue())
+
+    def left_today(self, what: Gatherable) -> int:
+        """How many more of this Steve may gather today, after what he's already out for or promised."""
+        key = what.limit_key
+        promised = sum(q.count for q in self._store.queue() if (g := self._book.find(q.item)) and g.limit_key == key)
+        if self.current and self.current.what.limit_key == key:
+            promised += self.current.count
+        return max(0, what.daily_limit - self._store.gathered(self._today(), key) - promised)
+
+    def _limit_note(self, what: Gatherable, count: int, left: int, trimmed: bool) -> str:
+        name = "logs of any wood" if what.limit_key == "logs" else what.name
+        if trimmed:
+            return f"Only {count}, because that's all that's left of today's limit ({what.daily_limit} {name} a day)"
+        return f"He can gather {left} more {name} today, {what.daily_limit} a day being the limit"
 
     async def start(self, player: str, item: str, count: int, deliver: str) -> dict:
+        """A player asks for an errand: he sets off now, or it joins the end of the queue."""
         what = self._book.find(item)
         if what is None:
             if any(word in item.lower() for word in ("diamond", "emerald")):
                 return _fail("diamonds and emeralds are treasure players find themselves: Steve never gathers those")
             return _fail(f"Steve can't gather {item!r} yet. He can gather: {', '.join(self._book.names())}")
-        if self.current:
-            return _fail(f"Steve is already out gathering {self.current.what.name} for {self._call(self.current.player)}")
         count = max(1, min(int(count or 0) or 16, MAX_COUNT))
+        left = self.left_today(what)
+        if left <= 0:
+            return _fail(f"Steve has gathered all the {what.name} he will today ({what.daily_limit} a day for everyone "
+                         f"together, {what.rarity} as it is). He can do more tomorrow")
+        trimmed = count > left
+        count = min(count, left)
         if deliver == "chest" and self._store.storage() is None:
             return _fail("there's no storage chest yet: someone has to look at a chest and say 'Steve, this is the "
                          "storage chest' first (or he can bring it to them instead)")
@@ -185,11 +289,29 @@ class Errands:
             self._needs_tool = (player, item, count, deliver, self._clock())
             return _fail(f"to gather {what.name} Steve needs {what.tool_name()}, and he hasn't got one. Ask "
                          f"{self._call(player)} to throw him one (and say it's for him to keep)")
+        limit = self._limit_note(what, count, left - count, trimmed)
+        if self.busy:
+            if len(self._store.queue()) >= MAX_QUEUE:
+                return _fail(f"Steve already has {MAX_QUEUE} errands waiting: ask again when he's done some")
+            place = self._store.enqueue(player, what.item, count, "chest" if deliver == "chest" else "me")
+            doing = (f"the {self.current.what.name} for {self._call(self.current.player)}" if self.current
+                     else "handing over his last errand")
+            return {"ok": True, "message": f"Steve keeps going with {doing} first. {count} {what.name} for "
+                                           f"{self._call(player)} is number {place} in his queue: he starts it by "
+                                           f"himself after that, not now. {limit}"}
+        result = await self._begin(player, what, count, deliver)
+        if result["ok"]:
+            result["message"] += f". {limit}"
+        return result
+
+    async def _begin(self, player: str, what: Gatherable, count: int, deliver: str) -> dict:
+        """Sends the body off on an errand that has passed all the checks."""
         protect = []
         if (chest := self._store.storage()) is not None:
             protect.append({"x": chest[0], "y": chest[1], "z": chest[2], "r": STORAGE_ZONE})
         # Set before asking the body: it can finish (nothing to dig, no room) before it even answers.
-        self.current = Errand(player, what, count, "chest" if deliver == "chest" else "me", self._clock())
+        self.current = Errand(player, what, count, "chest" if deliver == "chest" else "me", self._clock(),
+                              day=self._today())
         result = await self._body.request("gather", item=what.item, items=list(what.counts), blocks=list(what.blocks),
                                           count=count, how=what.how, protect=protect)
         if not result["ok"]:
@@ -205,7 +327,7 @@ class Errands:
         """Steve was just given something. If an errand was waiting for a tool and now he has one,
         he sets off on it. Returns that start's result, or None if nothing was waiting."""
         waiting, self._needs_tool = self._needs_tool, None
-        if waiting is None or self.current or self._clock() - waiting[4] > WAIT_FOR_TOOL_S:
+        if waiting is None or self._clock() - waiting[4] > WAIT_FOR_TOOL_S:
             return None
         player, item, count, deliver, _ = waiting
         if await self._game.check_player(player) is None:
@@ -218,22 +340,55 @@ class Errands:
 
     async def recall(self, player: str) -> None:
         """Called back ('Steve, come here'): the body drops the errand when it gets the move, and
-        Steve hands over whatever he gathered so far to this player."""
+        Steve hands over whatever he gathered so far to this player. The queue waits."""
         if self.current:
             self.current.bring_to = player
+            self._pause_queue()
 
     def halt(self) -> None:
-        """Told to stop or stay: the body drops the errand and Steve stays where he is."""
+        """Told to stop or stay: the body drops the errand and Steve stays where he is. The queue waits."""
         if self.current:
             self.current.staying = True
+            self._pause_queue()
+
+    def _pause_queue(self) -> None:
+        if self._store.queue():
+            self._store.paused = True
+
+    def carry_on(self) -> dict:
+        """'Steve, carry on': the queue goes again (the next errand starts on the next tick)."""
+        waiting = self._store.queue()
+        self._store.paused = False
+        if not waiting:
+            return {"ok": True, "message": "Steve has no errands waiting"}
+        return {"ok": True, "message": f"Steve carries on with his errands: {len(waiting)} waiting, next "
+                                       f"{self._describe(waiting[0])}"}
+
+    def forget(self) -> dict:
+        """'Steve, forget the errands': the queue is emptied. The errand he's on carries on."""
+        n = self._store.clear_queue()
+        self._store.paused = False
+        if not n:
+            return {"ok": True, "message": "Steve had no errands waiting"}
+        return {"ok": True, "message": f"Steve forgot the {n} errand{'s' if n > 1 else ''} waiting in his queue"
+                                       + (" (he's finishing the one he's on)" if self.current else "")}
+
+    def _describe(self, q: Queued) -> str:
+        what = self._book.find(q.item)
+        return f"{q.count} {what.name if what else q.item} for {self._call(q.player)}"
 
     def status(self) -> dict:
-        e = self.current
+        e, waiting = self.current, self._store.queue()
         if e is None:
-            return {"ok": True, "message": "Steve isn't on an errand"}
-        minutes = round((self._clock() - e.started) / 60)
-        return {"ok": True, "message": f"Steve is gathering {e.count} {e.what.name} for {self._call(e.player)} "
-                                       f"({minutes} min so far)"}
+            parts = ["Steve isn't on an errand"]
+        else:
+            minutes = round((self._clock() - e.started) / 60)
+            parts = [f"Steve is gathering {e.count} {e.what.name} for {self._call(e.player)} ({minutes} min so far)"]
+        if waiting:
+            listed = ", then ".join(self._describe(q) for q in waiting)
+            parts.append(f"waiting in his queue: {listed}"
+                         + (" (paused until someone says 'carry on')" if self._store.paused else ""))
+        return {"ok": True, "message": "; ".join(parts)}
 
     async def set_storage(self, player: str) -> dict:
         result = await self._body.request("look_target", username=player)
@@ -245,13 +400,46 @@ class Errands:
         return {"ok": True, "message": f"that {b['name'].replace('_', ' ')} is now the storage chest: errands can "
                                        "end there, and Steve never digs near it"}
 
-    async def tick(self) -> None:
-        """Too long out: he stops and comes back with what he has."""
+    async def tick(self) -> list[Event]:
+        """Too long out: he stops and comes back with what he has. Free: he starts the next errand."""
         e = self.current
         if e and not e.timed_out and self._clock() - e.started > ERRAND_MAX_S:
             e.timed_out = True
             log.info("errand took too long; stopping")
             await self._body.request("stop_work")
+        return await self._next()
+
+    async def _next(self) -> list[Event]:
+        """The next errand in the queue, if he's free and it isn't paused. One that can't start
+        any more (no tool, today's limit used up) is dropped, and its player told why."""
+        events: list[Event] = []
+        while not self.busy and not self._store.paused and (waiting := self._store.queue()):
+            q = waiting[0]
+            self._store.dequeue(q.id)
+            what = self._book.find(q.item)
+            if what is None:
+                continue
+            if await self._game.check_player(q.player) is None and q.deliver == "me":
+                log.info("dropping queued errand for %s: offline", q.player)
+                continue
+            result = await self._start_queued(q, what)
+            log.info("queued errand for %s: %s", q.player, result["message"])
+            if result["ok"]:
+                events.append(Event(q.player, "errand", f"Steve starts the next errand in his queue: "
+                                                        f"{result['message']}. Tell them in one short sentence."))
+            else:
+                events.append(Event(q.player, "errand", f"Steve couldn't do {self._call(q.player)}'s queued errand "
+                                                        f"({self._describe(q)}): {result['message']}. "
+                                                        "Tell them in one short sentence."))
+        return events
+
+    async def _start_queued(self, q: Queued, what: Gatherable) -> dict:
+        count = min(q.count, self.left_today(what))
+        if count <= 0:
+            return _fail(f"he's gathered all the {what.name} he will today")
+        if what.tool and not any(what.can_use(s.item) for s in await self._game.bot_items()):
+            return _fail(f"he needs {what.tool_name()} and hasn't got one")
+        return await self._begin(q.player, what, count, q.deliver)
 
     async def on_body(self, event: dict) -> list[Event]:
         """The body's errand events. Progress is only logged; the end of an errand is delivered."""
@@ -259,7 +447,24 @@ class Errands:
         if event.get("type") != "errand_done" or e is None:
             return []
         self.current = None
+        self._finishing = True
+        try:
+            events = await self._finish(e, event)
+        finally:
+            self._finishing = False
+        if (waiting := self._store.queue()) and events:
+            then = (" They wait until someone says 'carry on'" if self._store.paused
+                    else " He starts the next one by himself")
+            listed = ", then ".join(self._describe(q) for q in waiting)
+            last = events[-1]
+            events[-1] = replace(last, message=last.message.replace(" Tell them in one short sentence.", "")
+                                 + f" Still in his queue: {listed}.{then}. Tell them in one or two short sentences.")
+        return events
+
+    async def _finish(self, e: Errand, event: dict) -> list[Event]:
         got, reason = int(event.get("got", 0)), str(event.get("reason", ""))
+        if got:
+            self._store.add_gathered(e.day or self._today(), e.what.limit_key, got)
         if reason == "stopped" and e.timed_out:
             why = "it was taking too long"
         elif reason == "stopped":

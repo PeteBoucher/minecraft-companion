@@ -122,7 +122,12 @@ def tool_schemas(knowledge: Knowledge) -> list[dict]:
             "deliver": {"type": "string", "enum": ["me", "chest"],
                         "description": "chest if they say to put it in the (storage) chest, otherwise me"}},
            ["item"]),
-        fn("errand_status", "What Steve is busy doing on his errand (what are you doing? how's the digging going?)."),
+        fn("errand_status", "What Steve is busy doing on his errand and which errands are waiting in his queue "
+           "(what are you doing? how's the digging going? what's next?)."),
+        fn("carry_on_errands", "Steve should carry on with the errands waiting in his queue after being called back "
+           "or told to stay (carry on, get back to work, keep going with the errands)."),
+        fn("forget_errands", "Steve should forget the errands waiting in his queue (forget the errands, never mind "
+           "the rest, clear your list)."),
         fn("set_storage_chest", "The speaker shows Steve the chest to store things in (this is the storage chest, "
            "put stuff in this chest from now on)."),
     ]
@@ -481,6 +486,16 @@ class Toolbox:
             return _fail("errands aren't available right now")
         return self._errands.status()
 
+    async def _tool_carry_on_errands(self, args: dict, asker: str) -> dict:
+        if self._errands is None:
+            return _fail("errands aren't available right now")
+        return self._errands.carry_on()
+
+    async def _tool_forget_errands(self, args: dict, asker: str) -> dict:
+        if self._errands is None:
+            return _fail("errands aren't available right now")
+        return self._errands.forget()
+
     async def _tool_set_storage_chest(self, args: dict, asker: str) -> dict:
         if self._errands is None:
             return _fail("errands aren't available right now")
@@ -524,6 +539,8 @@ class Toolbox:
         result = await self._adventures.status(player)
         if not result["ok"] and self._quests and self._quests.challenge_of(player) is not None:
             return await self._quests.check(player)  # "which way now?" on a challenge trip
+        if not result["ok"] and self._errands and self._errands.has_work:
+            return self._errands.status()  # "what's next?" while he has errands
         return result
 
     async def _tool_invite_to_adventure(self, args: dict, asker: str) -> dict:
