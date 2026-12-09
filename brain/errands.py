@@ -340,16 +340,20 @@ class Errands:
                      f"{self._call(player)} to throw him one (and say it's for him to keep)"
                      + (", or to put a crafting table near him" if made.get("reason") == "no_table" else ""))
 
-    async def _make_tool(self, what: Gatherable) -> dict:
-        """Crafts the best tool for this he can at a crafting table: the one he used last, or the nearest."""
+    async def _make_tool(self, what: Gatherable, back_to_table: bool = False) -> dict:
+        """Crafts the best tool for this he can at the crafting table nearest him. Back from chopping
+        wood for it, he goes back to the table he found before (hopping over if it's far)."""
         items = [f"{m}_{what.tool}" for m in CRAFTABLE if TIER[m] >= TIER[what.tier]]
         if not what.tool or not items:
             return {"ok": False, "reason": "cant", "message": "he can't make that tool"}
-        result = await self._body.request("craft", timeout=90.0, items=items, **(self._table or {}))
-        if not result["ok"] and result.get("reason") == "far" and self._table:
-            await self._game.teleport_bot_near(self._table["x"], self._table["y"], self._table["z"])
+        table = self._table if back_to_table else None
+        result = await self._body.request("craft", timeout=90.0, items=items, **(table or {}))
+        if not result["ok"] and result.get("reason") == "far" and table:
+            await self._game.teleport_bot_near(table["x"], table["y"], table["z"])
             await asyncio.sleep(1.5)  # let the bot's client load the area
-            result = await self._body.request("craft", timeout=90.0, items=items, **self._table)
+            result = await self._body.request("craft", timeout=90.0, items=items, **table)
+        if not result["ok"] and result.get("reason") == "no_table" and table:
+            result = await self._body.request("craft", timeout=90.0, items=items)  # that one's gone: the nearest
         if result.get("reason") == "no_table":
             self._table = None
         elif result.get("table"):
@@ -570,7 +574,7 @@ class Errands:
             self._store.enqueue(player, item, count, deliver)
             return [Event(player, "errand", f"Steve stopped chopping wood for {what.tool_name()}; the {count} "
                                             f"{what.name} for {self._call(player)} waits in his queue.{tell}")]
-        made = await self._make_tool(what)
+        made = await self._make_tool(what, back_to_table=True)
         if not made["ok"]:
             self._needs_tool = (player, item, count, deliver, self._clock())
             why = WHY.get(reason, "") if reason != "done" else made["message"]

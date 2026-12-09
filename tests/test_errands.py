@@ -582,3 +582,24 @@ def test_none_found_says_where_he_looks_so_players_know_where_to_take_him():
     run(errands.start("BuilderAlex", "cobblestone", 10, "me"))
     events = run(errands.on_body({"type": "errand_done", "reason": "none_left", "got": 0}))
     assert "found none because there's no bare cliff" in events[0].message
+
+
+def test_a_new_errand_looks_for_the_nearest_table_not_the_last_one():
+    body = FakeBody({"craft": [MADE, MADE]})
+    errands, *_ = make(answers={"data get entity Steve Inventory": NOTHING}, body=body)
+    run(errands.start("BuilderAlex", "cobblestone", 5, "me"))
+    run(errands.on_body({"type": "errand_done", "reason": "done", "got": 5}))
+    run(errands.start("BuilderAlex", "cobblestone", 5, "me"))
+    crafts = [p for c, p in body.requests if c == "craft"]
+    assert len(crafts) == 2 and "x" not in crafts[1]
+
+
+def test_back_from_chopping_a_gone_table_means_the_nearest_one():
+    gone = {"ok": False, "reason": "no_table", "message": "the crafting table is gone"}
+    body = FakeBody({"craft": [MISSING, gone, MADE]})
+    errands, *_ = make(answers={"data get entity Steve Inventory": NOTHING}, body=body)
+    run(errands.start("BuilderAlex", "cobblestone", 5, "me"))
+    run(errands.on_body({"type": "errand_done", "reason": "done", "got": 3}))
+    crafts = [p for c, p in body.requests if c == "craft"]
+    assert crafts[1]["x"] == 5 and "x" not in crafts[2]
+    assert errands.current.what.item == "cobblestone"
