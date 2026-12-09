@@ -8,3 +8,4 @@ node_modules/
 logs/
 data/
 brain/players.json
+body/.auth/

@@ -2,7 +2,8 @@
 // brain and performs the actions it sends back. No decisions are made here.
 //
 // Link protocol: newline-delimited JSON over TCP on BODY_HOST:BODY_PORT.
-//   body -> brain: {type: "spawn" | "chat" | "whisper" | "player_joined" | "player_left" | "disconnected", ...}
+//   body -> brain: {type: "hello", username} to a newly connected brain, if the bot is already in the game
+//                  {type: "spawn" | "chat" | "whisper" | "player_joined" | "player_left" | "disconnected", ...}
 //                  {type: "death", username, text} from the server's death message
 //                  {type: "advancement", username, title, kind: "task" | "goal" | "challenge"}
 //                  {type: "weather", raining, thunder} when either changes
@@ -31,9 +32,20 @@ const cfg = {
   port: Number(process.env.MC_PORT || 25565),
   version: process.env.MC_VERSION || '26.1',
   username: process.env.BOT_NAME || 'Steve',
+  // 'offline' for an offline-mode server; 'microsoft' when Steve has his own account (online-mode=true).
+  // With 'microsoft', the first start prints a sign-in code; the token is then cached in body/.auth.
+  auth: (process.env.MC_AUTH || 'offline').trim().toLowerCase(),
   linkHost: process.env.BODY_HOST || '127.0.0.1',
   linkPort: Number(process.env.BODY_PORT || 7790),
 }
+if (!['offline', 'microsoft'].includes(cfg.auth)) {
+  console.error(`[body] MC_AUTH must be 'offline' or 'microsoft', not '${process.env.MC_AUTH}'`)
+  process.exit(1)
+}
+// The cached Microsoft sign-in lets anyone who reads it play as Steve's account: keep it to this user.
+const AUTH_DIR = path.join(__dirname, '.auth')
+fs.mkdirSync(AUTH_DIR, { recursive: true, mode: 0o700 })
+fs.chmodSync(AUTH_DIR, 0o700)
 
 // Everything the body prints also goes to logs/body.log (next to the brain's log), with a time.
 const LOG_FILE = path.join(__dirname, '..', 'logs', 'body.log')
@@ -61,7 +73,8 @@ function startBot () {
     port: cfg.port,
     version: cfg.version,
     username: cfg.username,
-    auth: 'offline',
+    auth: cfg.auth,
+    profilesFolder: AUTH_DIR,
   })
 
   bot.loadPlugin(pathfinder)
@@ -117,6 +130,10 @@ function startBot () {
       }
     })
     console.log(`[body] spawned as ${bot.username}`)
+    if (bot.username !== cfg.username) {
+      // With a Microsoft account the name comes from the account; the brain adopts it from this event.
+      console.log(`[body] note: in-game name is ${bot.username}, not BOT_NAME=${cfg.username}; set BOT_NAME to match`)
+    }
     emit({ type: 'spawn', username: bot.username })
   })
   bot.on('chat', (username, message) => {
@@ -773,6 +790,7 @@ async function handle (msg) {
 net.createServer((sock) => {
   brains.add(sock)
   console.log('[body] brain connected')
+  if (bot && bot.entity) sock.write(JSON.stringify({ type: 'hello', username: bot.username }) + '\n') // in case the brain missed the spawn
   let buf = ''
   sock.on('data', (chunk) => {
     buf += chunk

@@ -20,10 +20,11 @@ Steve joins as an ordinary player, so the server needs a little setup first. Bac
   - Optional: [Geyser](https://geysermc.org/) and [Floodgate](https://modrinth.com/mod/floodgate) so Bedrock players (tablets, consoles) can join. Steve handles Floodgate's `.Name` accounts.
 - **`server.properties`:**
   - `enable-rcon=true`, an `rcon.password` (the same one as `RCON_PASSWORD` in `.env`) and `rcon.port=25575`. The brain does everything that isn't walking or chatting over RCON.
-  - `online-mode=false`, because the bot has no Microsoft account. This has consequences:
-    - Anyone could join under any name, so also set `white-list=true` and `enforce-whitelist=true`, run `whitelist add Steve` (and each player, with exact capitalisation), and don't forward the Java port (25565) to the internet. Bedrock players still sign in through Floodgate.
-    - Existing Java players get new UUIDs, so they arrive with empty inventories unless their player data is moved over first. See [PLAN.md](PLAN.md#offline-mode--consequences-and-mitigations).
-    - The alternative is to keep `online-mode=true` and give Steve his own Microsoft account.
+  - **Online mode: pick one of these.**
+    - **Steve has his own Microsoft account (Minecraft Java Edition):** keep `online-mode=true`. In `.env`, set `MC_AUTH=microsoft` and `BOT_NAME` to that account's in-game name. Players still talk to him as "Steve" (`BOT_CALL_NAME`, which defaults to `BOT_NAME`). On first start the body prints a sign-in code; open the link and sign in once. The token is then kept in `body/.auth/` (git-ignored, readable only by you). If the in-game name differs from `BOT_NAME`, the brain uses the real name and logs a warning.
+    - **No account for Steve:** set `online-mode=false` (and keep `MC_AUTH=offline`, the default). This has consequences:
+      - Anyone could join under any name, so also set `white-list=true` and `enforce-whitelist=true`, run `whitelist add Steve` (and each player, with exact capitalisation), and don't forward the Java port (25565) to the internet. Bedrock players still sign in through Floodgate.
+      - Existing Java players get new UUIDs, so they arrive with empty inventories unless their player data is moved over first. See [PLAN.md](PLAN.md#offline-mode--consequences-and-mitigations).
   - Optional: `broadcast-rcon-to-ops=false`. Otherwise ops see a grey "[Rcon: …]" line for every command the brain sends, including his "hrmm" sound.
 - **The server jar** for recipes: found under `~/Minecraft_server/versions/`, or set `SERVER_JAR` in `.env`.
 - **What the brain changes in the world, all over RCON:**
