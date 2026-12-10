@@ -2,7 +2,7 @@
 
 A small local LLM plays a supporting character on our server. It joins as a real player, follows us around, gives hints for finding resources and items, and runs challenges and short adventures.
 
-Status: **approved 2026-12-01. Milestones 1–5 done and playtested (5 merged 2026-12-03; the shared adventure party is still to be played with two players).** Server switched to offline mode, RCON on, Via mods installed. Next: milestone 6 (tuning).
+Status: **approved 2026-12-01. Milestones 1–5 done and playtested (5 merged 2026-12-03; shared party played with two players 2026-12-09).** Server switched to offline mode, RCON on, Via mods installed. Next: milestone 6 (tuning).
 
 ## Decisions so far
 
@@ -116,7 +116,7 @@ minecraft-agent/
 2. **Hints.** RCON + `where_is`, `find_structure`, `find_biome`, `item_info`, `check_inventory`. ✅ 2026-12-01 (plus: teleports when a player is out of sight or unreachable. Steve was immune to damage at first; since milestone 5 he takes damage, heals and can die, see below)
 3. **Moves.** `come_to`, `follow`, `stay` via mineflayer-pathfinder. ✅ 2026-12-01 (done before 2; Steve never digs or places blocks)
 4. **Challenges.** Templates, progress tracking, rewards, persistence. ✅ 2026-12-02 (playtested; merged): 19 templates in `knowledge/quests.yaml` (collect, defeat, fish, reach a biome or structure; quick and long), one active per player, polled every 5 s, rewards capped at 3 a day per player, Steve's gear tiers after the first 3 completions. Exact quest details are posted as a fixed chat line after Steve's reply because the 8B model garbled counts and invented rewards.
-5. **Adventures.** Multi-step chains with story; unprompted reactions to events. Plan below (2026-12-02). ✅ 2026-12-03 (merged). Playtested: reactions, and a remixed adventure solo from start to reward. Not yet played: a shared party (inviting a second player, adding up progress, both rewarded), the six hand-written chains, leaving, and rewards owed to offline members. Added during playtesting:
+5. **Adventures.** Multi-step chains with story; unprompted reactions to events. Plan below (2026-12-02). ✅ 2026-12-03 (merged). Playtested: reactions, and a remixed adventure solo from start to reward. Shared party played 2026-12-09 with two players on the hand-written `camp_out` ("Camp Under the Stars"): both rewarded, and the second player got their diamonds after rejoining (rewards owed to offline members work). Not yet played: the other five hand-written chains, and leaving a party. Added during playtesting:
    - Doors ("close the door"), time and weather answers with minutes until dark, dev mode auto-restart.
    - Following: leash (teleports when 32+ blocks behind for 8 s), teleports land beside the player facing them, "come here" keeps following, faces whoever chats to him.
    - Fighting: guards within 10 blocks (16 for archers), holds his best weapon, backs off at 4 hearts; swims, kept fed by a Saturation snack, respawns and is leashed back.
@@ -124,6 +124,8 @@ minecraft-agent/
    - Scouting: stops once the player has the ingredients (`made_from`), at most 2 finds without progress.
    - Archaeology: brush tips when suspicious gravel/sand is broken or uncovered. Night advice is beds or a surface shelter, never caves. Thunderstorms need rain.
 6. **Tuning.** Try the Ministral 3 14B or gpt-oss 20B for adventure planning if 8B feels thin, keeping 8B for fast chat. Tried `ai/mistral` (Mistral 7B v0.3) on 2026-12-02: rejected. Its Docker template writes tool calls as text (0 of 11 actions), and loading it alongside ministral3 ran the 24 GB Mac out of GPU memory.
+7. **Mining.** Send Steve off alone to gather a resource ("Steve, get me 20 bamboo"). He brings it back or puts it in the storage chest. This is the first time Steve breaks blocks. Plan below (2026-12-09).
+8. **Making.** Steve builds a simple structure (a wall, a bridge) from the resources we've gathered, from fixed templates. Plan below (2026-12-09).
 
 ## Milestone 5 plan: adventures and reactions
 
@@ -171,12 +173,65 @@ Reactions never interrupt a reply Steve is writing, and are skipped while the pl
 3. Adventures: YAML, store, party, tools, buddy hookup, tests.
 4. LLM remix.
 
+## Milestones 7–8 plan: mining and making
+
+Requested 2026-12-09. Until now Steve never digs or places blocks (the pathfinder runs with `canDig = false`). Both milestones change that, so most of the work is keeping him safe, keeping him away from our builds, and making him follow our conventions.
+
+### Errands (milestone 7)
+- **Tool:** `gather(item, count, deliver)`. `deliver` is `me` (he comes back and hands the items over) or `chest` (the storage chest, below). Any player can send him. Errands queue: he works on one at a time, and new ones join the end of the queue (kept in SQLite, so it survives a restart). "What are you doing?" lists the queue.
+- **What he can gather:** an allow-list in `knowledge/gather.yaml`. For each item: the blocks that drop it, the tool it needs, and where to look. As with hints, the facts come from data, not the model.
+  - Surface first: logs, bamboo, sugar cane, sand, gravel, clay, dirt, cobblestone.
+  - Then ores (coal, copper, iron, ...): at first only ore he can reach in open caves and cliff faces. Tunnelling down to a Y-level comes later, if at all.
+  - **Never diamonds or emeralds.**
+- **Daily limits by rarity:** each item in `gather.yaml` has a rarity tier with a daily limit, one limit for Steve shared by all players, so common things are easy to get help with and rare ones stay earned. To start with (easy to change): common (logs, dirt, sand, gravel, cobblestone, bamboo, sugar cane) 4 stacks; uncommon (clay, coal, copper) 1 stack; rare (iron, gold, redstone, lapis) 16. Steve says how many are left today when he takes the errand.
+- **What he may break:** only the blocks that drop the item, plus natural blocks in the way (stone, dirt, leaves, ...). Never chests, beds, doors, planks, glass or any other crafted block, and nothing in a protected area (around spawn, the storage chest and beds).
+- **Tools and torches:** he uses what's in his own inventory, given to him like gifts he keeps today. Before setting off he checks what the errand needs and asks for what he's missing ("I need a stone pickaxe and some torches for iron!"). The player can hand them over, or send him to gather the materials. That errand goes to the front of the queue; then he crafts the tool and carries on with the errand that needed it.
+- **Crafting:** Steve may use a crafting table or another workstation (a furnace to smelt iron, for example) if one is nearby. He doesn't place his own. Recipes come from the existing recipe data (`brain/recipes.py`).
+- **Away from the player:** the leash and guarding are off during an errand. He says when he sets off, on trouble, and when he's done. "Steve, come back" stops the current errand and he returns with what he has; the rest of the queue waits until someone says "carry on". "Steve, forget the errands" clears the queue.
+- **Giving up:** under 4 hearts, a broken tool, a full inventory, nothing to gather within ~64 blocks, about 10 minutes gone, or nightfall while he's on the surface. He comes back with what he has and says why. If he dies, `keep_inventory` is on, so nothing is lost.
+- **Storage chest:** "Steve, this is the storage chest" while looking at a chest saves it in SQLite. Deposits go there; if it's full he tries a chest next to it, then brings the rest to the player.
+- **Body:** digging is switched on only during an errand. Add `mineflayer-collectblock` and `mineflayer-tool` (picks the right tool); check they work with the pinned mineflayer commit. New actions: collect, deposit, hand over.
+
+### Our conventions (for errands and builds)
+Listed in `knowledge/conventions.yaml` so more can be added. Each is done in code; the model only talks about them.
+- **Torches on the left wall** of tunnels and caves, going in, whenever it gets dark (confirmed 2026-12-09). On the way out they're on your right, so they point the way home.
+- **No floating tree tops:** he takes every log of a tree, including branches and 2×2 trunks, so the leaves decay on their own. He plants a sapling in its place.
+- **Fill creeper craters:** the body hears explosions; after one near Steve or on his way, he fills the crater with dirt (it greens over from the grass next to it).
+- **Leave no mess:** he fills surface holes he dug and removes pillars he climbed.
+
+### Building (milestone 8)
+- **Templates only.** The 8B model can't do geometry. It picks a template and its sizes; code turns that into a list of blocks.
+  - `wall(length, height, material)`: starts at the player's feet and runs the way they're facing.
+  - `bridge(material)`: from the edge the player stands on, straight ahead until it reaches ground (at most 32 blocks), with low walls along the sides.
+  - Later perhaps: pillar, stairs, small shelter.
+- **Confirm first:** Steve repeats the size, material and block count ("A cobblestone wall 10 long and 3 high: 30 blocks. Shall I?") and waits for a yes.
+- **Materials** come from his inventory, then the storage chest. If he's short he says how many more he needs and offers to gather them.
+- **Only into empty space:** he only places blocks where there's air, water, grass or flowers, so a build can't overwrite anything. Scaffolding he uses is taken away afterwards.
+- **Undo:** each placed block is recorded, so "Steve, take that down" removes the last build and gives the blocks back.
+
+### Risks
+- The bot sees the world through Via as 26.1. Blocks new in 26.2/26.3 may look like something else to him. That didn't matter for walking, but it does for digging and placing, so the allow-lists should avoid them.
+- Mineflayer's pathfinder with digging switched on can leave staircases and holes. The "leave no mess" convention has to clean up after it.
+
+### Order
+1. Body: digging on and off, collect, deposit, hand over. Storage chest command.
+2. Errands for surface resources and trees, with the tree-top and sapling convention; delivery to the player and to the chest.
+3. Errand queue, the shared daily limits, asking for missing tools, crafting at a nearby workstation.
+4. Caves and exposed ore with torches on the left; giving-up rules; filling creeper craters.
+5. Building: wall, then bridge; confirm; undo.
+
 ## Open questions
 
 - Character name and personality? See below
 - Is the Java port 25565 currently forwarded on your router, and do Java players join only from the LAN? NO
 - Who plays — are there kids on the server (affects tone and content limits)? YES, a 10-year-old, so everything stays kid-friendly
 - Should rewards be generous (fun) or scarce (keeps survival meaningful)? Scarce, but with options for quick quests when play time is restricted.
+- Mining and making (2026-12-09):
+  - Who can send Steve on errands and builds? Any player.
+  - Limits? Diamonds and emeralds are off limits; daily limits depend on how rare the item is.
+  - Tools and torches? Steve asks for what an errand needs; a player can give them, or send him to gather the materials, and he crafts the tool at a crafting table or other workstation if one is nearby. Errands queue.
+  - Daily limit per player or shared? One limit for Steve.
+  - Torch side? Left going in.
 
 ## Character
 Name: Steve
