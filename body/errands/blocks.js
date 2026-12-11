@@ -49,4 +49,4 @@ async function holdToolFor (block) {
   if (steve.bot.heldItem) return steve.bot.unequip('hand')
 }
 
-module.exports = { ERRAND_RADIUS, holdToolFor, nextTarget }
+module.exports = { ERRAND_RADIUS, diggable, holdToolFor, nextTarget }

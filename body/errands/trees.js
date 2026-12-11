@@ -197,4 +197,4 @@ async function plantSapling (tree, e) {
   e.planted++
 }
 
-module.exports = { fellTree, nextTree }
+module.exports = { fellTree, nextTree, treeOf }
