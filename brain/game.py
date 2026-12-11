@@ -361,6 +361,17 @@ class Game:
                     return
         await self._rcon.command(f"tp {self._bot} {player}")
 
+    async def teleport_bot_near(self, x: int, y: int, z: int) -> None:
+        """Teleport Steve next to a block (the storage chest), somewhere he has room to stand."""
+        x, y, z = int(x), int(y), int(z)
+        for dx, dz in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+            for dy in (0, 1, -1):
+                at = f"execute positioned {x + dx + 0.5} {y + dy} {z + dz + 0.5}"
+                if "passed" in await self._rcon.command(f"{at} {ROOM_TO_STAND}"):
+                    await self._rcon.command(f"{at} run tp {self._bot} ~ ~ ~")
+                    return
+        await self._rcon.command(f"tp {self._bot} {x + 0.5} {y + 1} {z + 0.5}")
+
     async def make_bot_mortal(self) -> None:
         """Steve used to get infinite Resistance V, Saturation and Fire Resistance on every spawn.
         The server saves effects with the player, so an older Steve still has them: take them off,

@@ -17,6 +17,7 @@ from .link import BodyLink
 from .llm import Llm
 from .adventures import AdventureBook, AdventureMaster, AdventureStore
 from .buddy import Buddy
+from .errands import ErrandStore, Errands, GatherBook
 from .players import Roster
 from .quests import Event, QuestBook, QuestMaster, QuestStore
 from .rcon import Rcon
@@ -28,6 +29,7 @@ from .tools import Toolbox, tool_schemas
 log = logging.getLogger("brain")
 PLAYER_COOLDOWN_S = 3.0
 BODY_TOOLS = {"come_to", "follow", "stay", "use_door"}
+ERRAND_TOOLS = {"gather", "errand_status", "set_storage_chest", "carry_on_errands", "forget_errands"}
 CHALLENGE_TOOLS = {"start_challenge", "check_challenge", "give_up_challenge",
                    "start_adventure", "adventure_status", "invite_to_adventure", "leave_adventure"}
 STARTS_HELPING = {"start_challenge", "start_adventure"}  # Steve follows the asker and scouts for them
@@ -46,6 +48,8 @@ ADVENTURE_HOW = ("The exact adventure details are posted right after your reply,
 PROGRESS_HOW = "Cheer them on in one short sentence, saying the numbers or distance exactly."
 DONE_HOW = ("The exact quest and reward are posted right after your reply, so just celebrate in one short sentence; "
             "if you got new gear, show it off.")
+ERRAND_HOW = ("Say only what the errand note says, in one or two short sentences. Don't make up where he's going, "
+              "what he found or saw, or plans to look somewhere else: he does nothing more unless a player asks.")
 RECIPE_HOW = ("The exact recipe is posted in chat right after your reply, so don't spell out the grid: say one "
               "short, excited sentence (the key idea, like 'you need the template you already have').")
 HMM_AFTER_S = 1.5  # a reply taking longer than this gets a thoughtful villager "hrmm"
@@ -71,8 +75,11 @@ async def run() -> None:
     quests = QuestMaster(quest_book, QuestStore(), game, call=roster.call)
     adventures = AdventureMaster(AdventureBook.load(quest_book.challenges), AdventureStore(), game, call=roster.call,
                                  compose=llm.compose_adventure)
+    errands = Errands(GatherBook.load(), ErrandStore(), link, game, call=roster.call)
     toolbox = Toolbox(link, game, knowledge, call=roster.call, quests=quests, adventures=adventures, bag=Bag(),
-                      recipes=Recipes.load(), wiki=Wiki())
+                      recipes=Recipes.load(), wiki=Wiki(), errands=errands)
+    errands.connect(come_to=lambda player: toolbox.run("come_to", {"player": player}, player),
+                    give_back=toolbox.give_back)
     buddy = Buddy(quests, link, game, toolbox.following, call=roster.call, give_back=toolbox.give_back,
                   adventures=adventures)
     history = History()
@@ -142,6 +149,8 @@ async def run() -> None:
                     if name in BODY_TOOLS:
                         outcome = "done" if result["ok"] else "FAILED"
                         notes.append(f"Your body: {name} {outcome}, {result['message']}.")
+                    elif name in ERRAND_TOOLS:
+                        notes.append(f"Errand: {'' if result['ok'] else 'FAILED, '}{result['message']}. {ERRAND_HOW}")
                     elif name in CHALLENGE_TOOLS:
                         notes.append(f"Challenge: {result['message']}. {CHALLENGE_HOW.get((name, result['ok']), '')}")
                         say_lines = result.get("say") or []
@@ -196,8 +205,9 @@ async def run() -> None:
             "returned": (f"Steve picked up something {who} dropped", "Tell them in one short sentence what you gave back.",
                          f"Here, {who}, you dropped this!"),
             "adventure": (f"{who}'s adventure moved on", ADVENTURE_HOW, "Onward, adventurers!"),
+            "errand": (f"News about Steve's errand for {who}", ERRAND_HOW, f"Errand news, {who}!"),  # done, or the next one starting
         }[event.kind]
-        label = {"returned": "Items", "adventure": "Adventure"}.get(event.kind, "Challenge")
+        label = {"returned": "Items", "adventure": "Adventure", "errand": "Errand"}.get(event.kind, "Challenge")
         async with speaking:
             history.note(happened)
             try:
@@ -235,6 +245,9 @@ async def run() -> None:
                     log.info("leash -> %s", caught_up)
                 if await game.feed_bot():
                     log.info("Steve had a snack")
+                for started in await errands.tick():
+                    log.info("errand: %s", started.message)
+                    await announce(started)
             except Exception:
                 log.exception("leash check failed")
             try:
@@ -259,6 +272,14 @@ async def run() -> None:
                     await announce(event)
             except Exception:
                 log.exception("challenge check failed")
+
+    async def finish_errand(event: dict) -> None:
+        try:
+            for done in await errands.on_body(event):
+                log.info("errand: %s", done.message)
+                await announce(done)
+        except Exception:
+            log.exception("finishing the errand failed")
 
     async def setup_quests() -> None:
         try:
@@ -309,6 +330,9 @@ async def run() -> None:
             if addressed and now - last_answered.get(user, 0) >= PLAYER_COOLDOWN_S:
                 last_answered[user] = now
                 asyncio.create_task(respond(user, f"{user}: {message}", user if kind == "whisper" else None))
+        elif kind in ("errand_progress", "errand_done"):
+            log.info("%s: %s", kind, {k: v for k, v in event.items() if k != "type"})
+            asyncio.create_task(finish_errand(event))
         elif kind in BODY_REACTIONS:
             log.info("%s: %s", kind, {k: v for k, v in event.items() if k != "type"})
             reactions.on_body(event)
@@ -322,7 +346,7 @@ async def run() -> None:
             asyncio.create_task(reset_sleep(game))
         elif kind == "goal_reached":
             history.note("Steve arrived where he was walking to")
-        elif kind == "path_failed":
+        elif kind == "path_failed" and not errands.busy:  # on an errand he finds his own way
             asyncio.create_task(recover_path(toolbox, link, history))
         elif kind == "spawn":
             log.info("body %s as %s", "respawned" if event.get("respawn") else "spawned", user)

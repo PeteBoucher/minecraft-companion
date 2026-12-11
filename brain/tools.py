@@ -15,6 +15,7 @@ from .recipes import Recipes
 from .wiki import Wiki
 from .knowledge import Knowledge
 from .adventures import AdventureMaster
+from .errands import Errands
 from .quests import QuestMaster
 
 LEASH = 32  # blocks: further than this from the player he's with and Steve has fallen behind...
@@ -114,6 +115,21 @@ def tool_schemas(knowledge: Knowledge) -> list[dict]:
         fn("invite_to_adventure", "Add another player to the speaker's adventure (join us, add Sam to our adventure).",
            {"player": _player_param("Player to add to the adventure")}, ["player"]),
         fn("leave_adventure", "The speaker wants to leave, quit or stop their adventure."),
+        fn("gather", "Send Steve off on his own to gather a resource and bring it back or store it "
+           "(get me 20 sand, go and dig some dirt, chop some oak wood, fetch cobblestone and put it in the chest).",
+           {"item": {"type": "string", "description": "What to gather, in their words (sand, dirt, cobblestone, clay, wood, oak logs)"},
+            "count": {"type": "integer", "description": "How many they asked for (16 if they don't say)"},
+            "deliver": {"type": "string", "enum": ["me", "chest"],
+                        "description": "chest if they say to put it in the (storage) chest, otherwise me"}},
+           ["item"]),
+        fn("errand_status", "What Steve is busy doing on his errand and which errands are waiting in his queue "
+           "(what are you doing? how's the digging going? what's next?)."),
+        fn("carry_on_errands", "Steve should carry on with the errands waiting in his queue after being called back "
+           "or told to stay (carry on, get back to work, keep going with the errands)."),
+        fn("forget_errands", "Steve should forget the errands waiting in his queue (forget the errands, never mind "
+           "the rest, clear your list)."),
+        fn("set_storage_chest", "The speaker shows Steve the chest to store things in (this is the storage chest, "
+           "put stuff in this chest from now on)."),
     ]
 
 
@@ -129,7 +145,7 @@ class Toolbox:
     def __init__(self, body: Body, game: Game, knowledge: Knowledge, call: Callable[[str], str] = lambda n: n,
                  quests: QuestMaster | None = None, adventures: AdventureMaster | None = None,
                  clock: Callable[[], float] = time.monotonic, bag: Bag | None = None, recipes: Recipes | None = None,
-                 wiki: Wiki | None = None):
+                 wiki: Wiki | None = None, errands: Errands | None = None):
         self._body, self._game, self._knowledge, self._call, self._clock = body, game, knowledge, call, clock
         self._behind_since: float | None = None
         self._bag = bag or Bag(path=None, clock=clock)
@@ -137,6 +153,7 @@ class Toolbox:
         self._wiki = wiki
         self._quests = quests
         self._adventures = adventures
+        self._errands = errands
         self._last_locate: dict[str, float] = {}
         self._wants_coords = False
         self._last_move: tuple[str, str] | None = None
@@ -168,6 +185,8 @@ class Toolbox:
 
     async def _tool_stay(self, args: dict, asker: str) -> dict:
         self._last_move = None
+        if self._errands:
+            self._errands.halt()
         return await self._body.request("stay")
 
     async def _tool_use_door(self, args: dict, asker: str) -> dict:
@@ -220,6 +239,8 @@ class Toolbox:
         player = await self._game.check_player(str(args.get("player", "")))
         if player is None:
             return _fail(f"{args.get('player')!r} is not online")
+        if self._errands and self._errands.busy:
+            await self._errands.recall(player)  # the body drops the errand; what he has goes to this player
         self._last_move = (cmd, player)
         result = await self._body.request(cmd, username=player)
         if result["ok"] or "too far" not in result["message"]:
@@ -399,7 +420,12 @@ class Toolbox:
             return {"ok": True, "message": f"{who} wants to give you (Steve) {what} as a present, but you haven't picked "
                                            f"it up yet. Ask {who} to throw it to you (point at you and press Q); "
                                            "then it's yours to keep."}
-        return self._keep(sorted(new), who)
+        result = self._keep(sorted(new), who)
+        if self._errands and (started := await self._errands.got_tool()):
+            self._last_move = None  # off on his own now
+            result["message"] += (f" With it, you can do the errand you couldn't before, so you've set off: "
+                                  f"{started['message']}")
+        return result
 
     def _keep(self, new: list[str], who: str) -> dict:
         self._bag.keep(new)
@@ -439,6 +465,44 @@ class Toolbox:
             parts.append("things he picked up (they go back to whoever dropped them): " + ", ".join(picked))
         return {"ok": True, "message": "Steve is carrying " + "; ".join(parts) + ". He holds his best weapon in his hand"}
 
+    # ---- errands ----
+
+    async def _tool_gather(self, args: dict, asker: str) -> dict:
+        if self._errands is None:
+            return _fail("errands aren't available right now")
+        if (player := await self._game.check_player(asker)) is None:
+            return _fail("couldn't find the speaker")
+        try:
+            count = int(args.get("count") or 16)
+        except (TypeError, ValueError):
+            count = 16
+        result = await self._errands.start(player, str(args.get("item", "")), count, str(args.get("deliver") or "me"))
+        if result["ok"]:
+            self._last_move = None  # off on his own: no leash back to anyone
+        return result
+
+    async def _tool_errand_status(self, args: dict, asker: str) -> dict:
+        if self._errands is None:
+            return _fail("errands aren't available right now")
+        return self._errands.status()
+
+    async def _tool_carry_on_errands(self, args: dict, asker: str) -> dict:
+        if self._errands is None:
+            return _fail("errands aren't available right now")
+        return self._errands.carry_on()
+
+    async def _tool_forget_errands(self, args: dict, asker: str) -> dict:
+        if self._errands is None:
+            return _fail("errands aren't available right now")
+        return self._errands.forget()
+
+    async def _tool_set_storage_chest(self, args: dict, asker: str) -> dict:
+        if self._errands is None:
+            return _fail("errands aren't available right now")
+        if (player := await self._game.check_player(asker)) is None:
+            return _fail("couldn't find the speaker")
+        return await self._errands.set_storage(player)
+
     # ---- challenges ----
 
     async def _challenge_player(self, asker: str) -> str | None:
@@ -475,6 +539,8 @@ class Toolbox:
         result = await self._adventures.status(player)
         if not result["ok"] and self._quests and self._quests.challenge_of(player) is not None:
             return await self._quests.check(player)  # "which way now?" on a challenge trip
+        if not result["ok"] and self._errands and self._errands.has_work:
+            return self._errands.status()  # "what's next?" while he has errands
         return result
 
     async def _tool_invite_to_adventure(self, args: dict, asker: str) -> dict:
