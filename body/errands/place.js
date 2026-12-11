@@ -5,8 +5,8 @@ const { goals } = require('mineflayer-pathfinder')
 const steve = require('../steve')
 const { withTimeout } = require('../util')
 
-// What a block may go into: empty space, water, and plants that get flattened anyway.
-const FREE = new Set(['air', 'cave_air', 'water', 'short_grass', 'tall_grass', 'fern', 'large_fern', 'dead_bush',
+// What a block may go into: empty space, water and lava, and plants that get flattened anyway.
+const FREE = new Set(['air', 'cave_air', 'water', 'lava', 'short_grass', 'tall_grass', 'fern', 'large_fern', 'dead_bush',
   'snow', 'dandelion', 'poppy', 'blue_orchid', 'allium', 'azure_bluet', 'red_tulip', 'orange_tulip', 'white_tulip',
   'pink_tulip', 'oxeye_daisy', 'cornflower', 'lily_of_the_valley', 'pink_petals', 'wildflowers', 'leaf_litter',
   'bush', 'short_dry_grass', 'tall_dry_grass', 'firefly_bush'])

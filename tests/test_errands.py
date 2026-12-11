@@ -699,3 +699,18 @@ def test_out_of_torches_he_goes_back_for_the_rest_once_some_are_dropped():
     cmd, params = body.requests[-1]
     assert cmd == "gather" and params["count"] == 2 and params["how"] == "cave"
     assert "torch" in kept and "stone_pickaxe" in kept
+
+
+def test_told_to_stay_while_he_waits_for_torches_he_stays_until_carry_on():
+    body = FakeBody()
+    errands, rcon, *_ = make({"data get entity Steve Inventory": STONE_PICK_TORCHES}, body=body)
+    errands.connect(errands._come_to, errands._give_back, keep=lambda items: None)
+    run(errands.start("BuilderAlex", "iron", 5, "me"))
+    rcon.answers["data get entity Steve Inventory"] = STONE_PICK
+    run(errands.on_body({"type": "errand_done", "reason": "dark", "item": "raw_iron", "got": 3, "want": 5}))
+    errands.halt()  # "Steve, stay here"
+    rcon.answers["data get entity Steve Inventory"] = STONE_PICK_TORCHES
+    assert run(errands.tick()) == [] and not errands.busy
+    assert "once he has what it needs" in errands.carry_on()["message"]
+    [resumed] = run(errands.tick())
+    assert resumed.player == "BuilderAlex" and errands.busy

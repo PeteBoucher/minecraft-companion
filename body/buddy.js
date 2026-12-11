@@ -70,6 +70,13 @@ const DEFEND_QUIET_MS = 10000 // nothing left to fight for this long: all clear
 const DEFEND_MAX_MS = 5 * 60 * 1000
 let defending = null // { username, since, quietSince }
 
+// How far he'll go: from his spot to a fight, and from the player before he drops it. Defending,
+// both reach past the furthest mob he looks for (a mob 30 out on the far side was picked, dropped
+// at the leash, and picked again, so it was never all clear).
+const chaseMax = () => (defending ? DEFEND_RADIUS + 8 : CHASE_MAX)
+const leash = () => (defending ? DEFEND_RADIUS + 8 : BUDDY_LEASH)
+const isDefending = () => Boolean(defending)
+
 function couldNotReach (mob) {
   const tries = (unreachable.get(mob.id)?.tries ?? 0) + 1
   unreachable.set(mob.id, { at: Date.now(), tries })
@@ -108,8 +115,7 @@ function findThreat () {
     const toBuddy = e.position.distanceTo(buddy.position)
     const near = defending ? toBuddy < DEFEND_RADIUS
       : toBuddy < (RANGED.has(e.name) ? GUARD_RANGED : GUARD_MELEE) || d < GUARD_STEVE
-    const reach = defending ? DEFEND_RADIUS + 8 : CHASE_MAX
-    if (near && d < reach && (!best || toBuddy < best.toBuddy)) best = { e, toBuddy }
+    if (near && d < chaseMax() && (!best || toBuddy < best.toBuddy)) best = { e, toBuddy }
   }
   return best && best.e
 }
@@ -196,8 +202,8 @@ function keepFighting () {
   const mob = steve.fighting
   const me = steve.bot.entity.position
   const buddy = guardedPlayer()
-  const gone = !steve.bot.entities[mob.id] || mob.position.distanceTo(me) > (defending ? DEFEND_RADIUS + 8 : CHASE_MAX) ||
-    (buddy && buddy.position.distanceTo(me) > BUDDY_LEASH)
+  const gone = !steve.bot.entities[mob.id] || mob.position.distanceTo(me) > chaseMax() ||
+    (buddy && buddy.position.distanceTo(me) > leash())
   if (gone) return endFight()
   if (mob.position.distanceTo(me) < 3.2) {
     steve.bot.lookAt(mob.position.offset(0, mob.height * 0.8, 0), true).catch(() => {})
@@ -206,4 +212,4 @@ function keepFighting () {
   }
 }
 
-module.exports = { comeTo, couldNotReach, defend, follow, guard, guardedPlayer, installBuddy, nearbyMobs, show, stay }
+module.exports = { comeTo, couldNotReach, defend, follow, guard, guardedPlayer, installBuddy, isDefending, nearbyMobs, show, stay }

@@ -442,19 +442,23 @@ class Errands:
             self._pause_queue()
 
     def halt(self) -> None:
-        """Told to stop or stay: the body drops the errand and Steve stays where he is. The queue waits."""
+        """Told to stop or stay: the body drops the errand and Steve stays where he is. The queue waits,
+        and so does an errand waiting for torches or a tool: he doesn't set off when he picks them up."""
         if self.current:
             self.current.staying = True
-            self._pause_queue()
+        self._pause_queue()
 
     def _pause_queue(self) -> None:
-        if self._store.queue():
+        if self._store.queue() or self._needs_tool:
             self._store.paused = True
 
     def carry_on(self) -> dict:
         """'Steve, carry on': the queue goes again (the next errand starts on the next tick)."""
         waiting = self._store.queue()
         self._store.paused = False
+        if not waiting and self._needs_tool:
+            return {"ok": True, "message": f"Steve goes back to {self._describe(self._needs_tool[0])} once he "
+                                           "has what it needs"}
         if not waiting:
             return {"ok": True, "message": "Steve has no errands waiting"}
         return {"ok": True, "message": f"Steve carries on with his errands: {len(waiting)} waiting, next "
@@ -514,7 +518,8 @@ class Errands:
     async def _resume_when_ready(self) -> Event | None:
         """Dropped at his feet rather than handed over with a word, torches or a tool never reach
         got_tool: so while an errand waits for them, he checks what he carries."""
-        if self.busy or self._needs_tool is None or self._clock() - self._needs_tool[1] > WAIT_FOR_TOOL_S:
+        if self.busy or self._store.paused or self._needs_tool is None \
+                or self._clock() - self._needs_tool[1] > WAIT_FOR_TOOL_S:
             return None
         r = self._needs_tool[0]
         what = self._book.find(r.item)

@@ -8,6 +8,7 @@ const EMPTY = /^(air|cave_air|water|short_grass|tall_grass|fern)$/
 
 function fakeWorld ({ at = new Vec3(0, 65, 0) } = {}) {
   const blocks = new Map() // "x,y,z" -> { name, props }
+  const lights = new Map() // "x,y,z" -> { light, skyLight }; unset is pitch dark
   const key = (p) => `${p.x},${p.y},${p.z}`
   const block = (pos) => {
     const p = new Vec3(pos.x, pos.y, pos.z).floored()
@@ -17,6 +18,8 @@ function fakeWorld ({ at = new Vec3(0, 65, 0) } = {}) {
       name,
       position: p,
       boundingBox: EMPTY.test(name) ? 'empty' : 'block',
+      light: lights.get(key(p))?.light ?? 0,
+      skyLight: lights.get(key(p))?.skyLight ?? 0,
       getProperties: () => ({ persistent: false, ...(b && b.props) })
     }
   }
@@ -42,6 +45,7 @@ function fakeWorld ({ at = new Vec3(0, 65, 0) } = {}) {
   const world = {
     bot,
     set (x, y, z, name, props) { blocks.set(key({ x, y, z }), { name, props }); return world },
+    lit (x, y, z, light, skyLight = 0) { lights.set(key({ x, y, z }), { light, skyLight }); return world },
     // Flat grass from -r to r at height y.
     ground (r = 24, y = 64) {
       for (let x = -r; x <= r; x++) for (let z = -r; z <= r; z++) world.set(x, y, z, 'grass_block')

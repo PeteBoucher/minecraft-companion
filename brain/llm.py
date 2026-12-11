@@ -7,6 +7,7 @@ import json
 import logging
 from pathlib import Path
 
+import yaml
 from openai import AsyncOpenAI
 
 from .chat import trim_to_sentence
@@ -14,6 +15,16 @@ from .config import Config
 
 log = logging.getLogger(__name__)
 PERSONA = (Path(__file__).parent / "persona.md").read_text()
+
+
+def _conventions() -> str:
+    """Our conventions (knowledge/conventions.yaml), so Steve can say why he does things his way."""
+    path = Path(__file__).parent / "knowledge" / "conventions.yaml"
+    lines = [f"- {c['name']}: {c['what']}" for c in yaml.safe_load(path.read_text())["conventions"]]
+    return "\nOur conventions (the way you always do these things; explain them if asked):\n" + "\n".join(lines) + "\n"
+
+
+PERSONA += _conventions()
 
 DECIDE_PROMPT = (
     "You control Steve, a character on a Minecraft server. Read the latest chat line and pick tools:\n"

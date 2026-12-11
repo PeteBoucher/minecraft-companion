@@ -25,7 +25,9 @@ async function collectAround (pos, radius) {
 }
 
 // Walk over a dropped item. One lying in a hole in a wall (where he dug ore out) has nowhere to
-// stand next to it, so he gets as close as he can and steps into the wall to reach it.
+// stand on it, but he doesn't need to: like any player he picks up items within about a block of
+// him (half a block above his head), so he walks up against the wall in front of the hole and
+// it comes to him. No digging out a way in (that would leave a mess in the wall).
 async function walkOver (drop) {
   const at = drop.position
   try {
@@ -34,12 +36,12 @@ async function walkOver (drop) {
     if (steve.fighting) throw err
     await withTimeout(steve.bot.pathfinder.goto(new goals.GoalNear(at.x, at.y, at.z, 2)), 5000)
     if (at.y < steve.bot.entity.position.y - 0.5) throw err // below him: stepping out could walk him off a ledge
-    await stepInto(drop)
+    await walkUpAgainst(drop)
     if (steve.bot.entities[drop.id]) throw err
   }
 }
 
-async function stepInto (drop) {
+async function walkUpAgainst (drop) {
   await steve.bot.lookAt(drop.position, true)
   steve.bot.setControlState('forward', true)
   try {
