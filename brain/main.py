@@ -56,7 +56,7 @@ HMM_AFTER_S = 1.5  # a reply taking longer than this gets a thoughtful villager 
 HMM_GAP_S = 5.0  # never two "hrmm"s this close together
 CELEBRATE = {"done", "adventure"}  # announcements Steve hops about for
 WORLD_POLL_S = 5  # how often Steve looks around for things to react to (health, biome, structures)
-BODY_REACTIONS = {"death", "advancement", "weather", "dusk", "hurt", "dig_site"}
+BODY_REACTIONS = {"death", "advancement", "weather", "dusk", "hurt", "dig_site", "crater", "all_clear"}
 QUEST_POLL_S = 5  # how often active challenges are checked (cheap RCON reads), so Steve notices quickly when one is done
 REMIX_EVERY_S = 120  # how often the brain checks a made-up adventure is ready (making one takes ~10 s of model time)
 RESYNC_S = 60  # re-read the online list in case a join/leave event was missed
@@ -202,8 +202,9 @@ async def run() -> None:
             "done": (f"{who} just finished their challenge", DONE_HOW, f"Woohoo, {who} did it!"),
             "progress": (f"{who} made progress on their challenge", PROGRESS_HOW, f"Keep going, {who}!"),
             "hint": (f"Steve spotted something for {who}'s challenge", "", ""),
-            "returned": (f"Steve picked up something {who} dropped", "Tell them in one short sentence what you gave back.",
-                         f"Here, {who}, you dropped this!"),
+            "returned": (f"Steve gave {who} something he picked up (something they dropped, or loot a mob dropped)",
+                         "Tell them in one short sentence what you gave them; don't say whose it was.",
+                         f"Here, {who}, this is for you!"),
             "adventure": (f"{who}'s adventure moved on", ADVENTURE_HOW, "Onward, adventurers!"),
             "errand": (f"News about Steve's errand for {who}", ERRAND_HOW, f"Errand news, {who}!"),  # done, or the next one starting
         }[event.kind]

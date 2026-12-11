@@ -69,6 +69,10 @@ def tool_schemas(knowledge: Knowledge) -> list[dict]:
            {"player": _player_param("Player to walk to")}, ["player"]),
         fn("follow", "Keep following a player around until told to stop.",
            {"player": _player_param("Player to follow")}, ["player"]),
+        fn("defend", "Help a player fight the monsters or raiders around them right now (help me fight, protect me, "
+                     "kill the pillagers, attack the zombies, we're under attack). Steve stays with them and fights every "
+                     "hostile mob near them until they're all gone.",
+           {"player": _player_param("Player to help")}, ["player"]),
         fn("stay", "Stop moving and stay put. Use when asked to stop, wait, or stay."),
         fn("use_door", "Open or close the door, trapdoor or gate next to Steve (shut the door, open the gate).",
            {"action": {"type": "string", "enum": ["open", "close"]}}, ["action"]),
@@ -197,7 +201,7 @@ class Toolbox:
 
     def following(self) -> str | None:
         """The player Steve was last told to follow (and is still with), if any."""
-        return self._last_move[1] if self._last_move and self._last_move[0] in ("follow", "come_to") else None
+        return self._last_move[1] if self._last_move and self._last_move[0] in ("follow", "come_to", "defend") else None
 
     async def keep_up(self) -> dict | None:
         """Steve's leash: if the player he's with got far ahead (sprinting, a boat, a portal, a cliff he
@@ -234,6 +238,9 @@ class Toolbox:
 
     async def _tool_follow(self, args: dict, asker: str) -> dict:
         return await self._move("follow", args)
+
+    async def _tool_defend(self, args: dict, asker: str) -> dict:
+        return await self._move("defend", {"player": args.get("player") or asker})
 
     async def _move(self, cmd: str, args: dict) -> dict:
         player = await self._game.check_player(str(args.get("player", "")))

@@ -19,8 +19,13 @@ function haveAll (e) {
   return e.items.reduce((n, item) => n + have(item), 0)
 }
 
+// What he's out doing, for messages: "gathering sand", "filling a creeper crater".
+function describe (e) {
+  return e.doing || `gathering ${e.item.replace(/_/g, ' ')}`
+}
+
 function startErrand (msg) {
-  if (steve.errand) return { ok: false, message: `already gathering ${steve.errand.item.replace(/_/g, ' ')}` }
+  if (steve.errand) return { ok: false, message: `already ${describe(steve.errand)}` }
   const targets = new Set((msg.blocks || []).filter((n) => steve.bot.registry.blocksByName[n]))
   const items = (msg.items || [msg.item]).filter((n) => steve.bot.registry.itemsByName[n])
   if (!targets.size || !items.length) return { ok: false, message: `can't gather ${msg.item}` }
@@ -97,6 +102,7 @@ function finishErrand (reason, extra = {}) {
   if (!e) return
   steve.errand = null
   doneWorking() // standing still, or following whoever just called him back
+  if (e.report) return e.report(reason, extra) // not a gathering errand: it says how it went itself
   const got = Math.max(0, haveAll(e) - e.start)
   console.log(`[body] errand ${reason}: ${got} of ${e.want} ${e.item}`)
   const trees = e.how === 'tree' ? { trees: e.trees, planted: e.planted, unplanted: e.unplanted } : {}
@@ -112,7 +118,7 @@ function stopErrand () {
   if (!steve.errand) return { ok: true, message: 'not on an errand' }
   callOffErrand()
   steve.bot.pathfinder.setGoal(null) // the walk he's on fails at once, and the errand ends
-  return { ok: true, message: `stopped gathering ${steve.errand.item.replace(/_/g, ' ')}` }
+  return { ok: true, message: `stopped ${describe(steve.errand)}` }
 }
 
-module.exports = { callOffErrand, finishErrand, startErrand, stopErrand }
+module.exports = { callOffErrand, describe, finishErrand, startErrand, stopErrand }

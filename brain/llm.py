@@ -18,6 +18,8 @@ PERSONA = (Path(__file__).parent / "persona.md").read_text()
 DECIDE_PROMPT = (
     "You control Steve, a character on a Minecraft server. Read the latest chat line and pick tools:\n"
     "- Asked to move (come over, come down, follow, stop, wait, stay): come_to, follow or stay.\n"
+    "- Asked for help fighting (help me fight, protect us, kill the pillagers, we're under attack): defend. "
+    "Never start a challenge or adventure for that.\n"
     "- Asked to open or close a door, trapdoor or gate: use_door.\n"
     "- Asked where to find a place (village, temple, fortress, mineshaft...): find_structure.\n"
     "- Asked where to find a kind of land (cherry grove, desert, jungle...): find_biome.\n"

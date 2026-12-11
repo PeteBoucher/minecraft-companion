@@ -66,7 +66,8 @@ class Buddy:
 
         player = self._following()
         if player in online and self._give_back and now - self._last_return >= RETURN_EVERY_S:
-            # Following someone, Steve picks up whatever they drop. Tools and armour go straight back.
+            # Following someone, Steve picks up whatever they (or the mobs he fights) drop. Tools, weapons and
+            # armour go to them.
             self._last_return = now
             returned = await self._give_back(player, only_valuable=True)
             if returned.get("ok"):

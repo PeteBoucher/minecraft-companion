@@ -3,7 +3,7 @@
 const { Movements, goals } = require('mineflayer-pathfinder')
 const steve = require('./steve')
 const { endFight, lostTheWay } = require('./activity')
-const { unreachable } = require('./buddy')
+const { couldNotReach } = require('./buddy')
 const { woodenDoorIds } = require('./doors')
 const { emit } = require('./link')
 const { withTimeout } = require('./util')
@@ -15,7 +15,7 @@ function installMoving () {
   steve.bot.on('path_update', (r) => {
     if (r.status !== 'noPath' && r.status !== 'timeout') return
     if (steve.fighting) {
-      unreachable.set(steve.fighting.id, Date.now()) // a skeleton up on a cliff: leave it, don't teleport away
+      couldNotReach(steve.fighting) // a skeleton up on a cliff: leave it, don't teleport away
       endFight()
       return
     }

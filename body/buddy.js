@@ -4,6 +4,7 @@ const { Vec3 } = require('vec3')
 const { goals } = require('mineflayer-pathfinder')
 const steve = require('./steve')
 const { become, endFight, watchShowing, withWhom } = require('./activity')
+const { emit } = require('./link')
 const { playerEntity, withPlayer } = require('./players')
 const { every } = require('./util')
 const { holdBestWeapon } = require('./weapons')
@@ -33,7 +34,7 @@ function nearbyMobs (target, radius = 24) {
 
 let lastHit = 0
 const spare = new Set() // the player's defeat-challenge mobs: theirs to defeat, not Steve's
-const unreachable = new Map() // entity id -> time Steve gave up reaching it
+const unreachable = new Map() // entity id -> { at, tries }: when Steve last gave up reaching it, and how often
 // Hostile, but hitting them makes things worse (explosions, angry endermen and piglins) or they're bosses.
 const NEVER_ATTACK = new Set(['creeper', 'enderman', 'zombified_piglin', 'piglin', 'warden', 'ender_dragon', 'wither', 'ghast', 'phantom', 'shulker'])
 
@@ -59,9 +60,28 @@ function guardedPlayer () {
   return buddy && buddy.entity ? buddy.entity : null
 }
 
-// He couldn't reach it in the last 30 seconds (a skeleton up on a cliff): leave it be for now.
+// Asked to help fight ("help me fight the pillagers"): he takes on every hostile mob within
+// DEFEND_RADIUS of the player, not just the ones about to hit them, until it's quiet. One he can't
+// get to (on a roof, behind a wall) he tries again after a few seconds, up to DEFEND_TRIES times.
+const DEFEND_RADIUS = 32
+const DEFEND_RETRY_MS = 8000
+const DEFEND_TRIES = 3
+const DEFEND_QUIET_MS = 10000 // nothing left to fight for this long: all clear
+const DEFEND_MAX_MS = 5 * 60 * 1000
+let defending = null // { username, since, quietSince }
+
+function couldNotReach (mob) {
+  const tries = (unreachable.get(mob.id)?.tries ?? 0) + 1
+  unreachable.set(mob.id, { at: Date.now(), tries })
+}
+
+// He couldn't reach it lately (a skeleton up on a cliff): leave it be for now. Normally that's 30
+// seconds; defending, a few seconds, and for good after a few tries.
 function gaveUpOn (mob) {
-  return Date.now() - (unreachable.get(mob.id) ?? 0) < 30000
+  const tried = unreachable.get(mob.id)
+  if (!tried) return false
+  if (defending) return tried.tries >= DEFEND_TRIES || Date.now() - tried.at < DEFEND_RETRY_MS
+  return Date.now() - tried.at < 30000
 }
 
 // On an errand: the nearest hostile mob close enough to Steve to be a danger to him.
@@ -86,8 +106,10 @@ function findThreat () {
     if (!e.name || !isHostile(e) || spare.has(e.name) || gaveUpOn(e)) continue
     const d = e.position.distanceTo(me)
     const toBuddy = e.position.distanceTo(buddy.position)
-    const near = toBuddy < (RANGED.has(e.name) ? GUARD_RANGED : GUARD_MELEE) || d < GUARD_STEVE
-    if (near && d < CHASE_MAX && (!best || toBuddy < best.toBuddy)) best = { e, toBuddy }
+    const near = defending ? toBuddy < DEFEND_RADIUS
+      : toBuddy < (RANGED.has(e.name) ? GUARD_RANGED : GUARD_MELEE) || d < GUARD_STEVE
+    const reach = defending ? DEFEND_RADIUS + 8 : CHASE_MAX
+    if (near && d < reach && (!best || toBuddy < best.toBuddy)) best = { e, toBuddy }
   }
   return best && best.e
 }
@@ -118,6 +140,31 @@ function followPlayer (msg, says) {
   })
 }
 
+// {cmd: "defend", username}: help them fight what's around them; then {type: "all_clear", username, left}.
+function defend (msg) {
+  return withPlayer(msg, (target) => {
+    become('following', { username: target.username })
+    unreachable.clear() // a fresh start on the ones he gave up on before
+    defending = { username: target.username, since: Date.now(), quietSince: null }
+    return { ok: true, message: `helping ${target.username} fight: ${nearbyMobs(target, DEFEND_RADIUS).message}` }
+  })
+}
+
+// Defending ends when it's been quiet a while (or he's been at it too long, or was sent elsewhere).
+function watchDefending (now) {
+  if (!defending) return
+  if (withWhom() !== defending.username) { defending = null; return }
+  if (steve.fighting || findThreat()) { defending.quietSince = null; return }
+  defending.quietSince ??= now
+  if (now - defending.quietSince < DEFEND_QUIET_MS && now - defending.since < DEFEND_MAX_MS) return
+  const buddy = guardedPlayer()
+  const left = buddy ? Object.values(steve.bot.entities).filter((e) => e.name && isHostile(e) && !spare.has(e.name) &&
+    e.position.distanceTo(buddy.position) < DEFEND_RADIUS).length : 0
+  console.log(`[body] all clear around ${defending.username} (${left} left he couldn't reach)`)
+  emit({ type: 'all_clear', username: defending.username, left })
+  defending = null
+}
+
 function guard (msg) {
   spare.clear()
   for (const name of msg.spare || []) spare.add(String(name))
@@ -135,6 +182,7 @@ const companionTick = every(250, () => {
     if (theirs) return takeOn(theirs, `fighting ${theirs.name}`)
   }
   watchShowing(Date.now())
+  watchDefending(Date.now())
 })
 
 function takeOn (mob, what) {
@@ -148,7 +196,7 @@ function keepFighting () {
   const mob = steve.fighting
   const me = steve.bot.entity.position
   const buddy = guardedPlayer()
-  const gone = !steve.bot.entities[mob.id] || mob.position.distanceTo(me) > CHASE_MAX ||
+  const gone = !steve.bot.entities[mob.id] || mob.position.distanceTo(me) > (defending ? DEFEND_RADIUS + 8 : CHASE_MAX) ||
     (buddy && buddy.position.distanceTo(me) > BUDDY_LEASH)
   if (gone) return endFight()
   if (mob.position.distanceTo(me) < 3.2) {
@@ -158,4 +206,4 @@ function keepFighting () {
   }
 }
 
-module.exports = { comeTo, follow, guard, guardedPlayer, installBuddy, nearbyMobs, show, stay, unreachable }
+module.exports = { comeTo, couldNotReach, defend, follow, guard, guardedPlayer, installBuddy, nearbyMobs, show, stay }
