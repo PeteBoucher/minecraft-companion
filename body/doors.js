@@ -2,7 +2,7 @@
 
 const { goals } = require('mineflayer-pathfinder')
 const steve = require('./steve')
-const { resume } = require('./buddy')
+const { doneShowing, resume } = require('./activity')
 const { withTimeout } = require('./util')
 
 function woodenDoorIds () {
@@ -146,7 +146,8 @@ async function useDoorOnRequest (msg) {
   const key = door.position.toString()
   const name = door.name.replace(/_/g, ' ')
   if (door.position.offset(0.5, 0.5, 0.5).distanceTo(eyes) > REACH) {
-    steve.showing = steve.fighting = null
+    doneShowing()
+    steve.fighting = null
     try {
       await withTimeout(steve.bot.pathfinder.goto(new goals.GoalNear(door.position.x, door.position.y, door.position.z, 2)), 10000)
     } catch (e) {

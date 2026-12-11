@@ -3,6 +3,7 @@
 const { Vec3 } = require('vec3')
 const { goals } = require('mineflayer-pathfinder')
 const steve = require('../steve')
+const { become } = require('../activity')
 const { withTimeout } = require('../util')
 const { CONTAINERS, have } = require('../world')
 
@@ -12,7 +13,7 @@ async function deposit (msg) {
   const block = steve.bot.blockAt(pos)
   if (!block) return { ok: false, reason: 'far', message: 'the storage chest is too far away' }
   if (!CONTAINERS.has(block.name)) return { ok: false, message: `the storage chest is gone (there's ${block.name.replace(/_/g, ' ')} there now)` }
-  steve.following = steve.showing = steve.fighting = null
+  become('idle')
   try {
     await withTimeout(steve.bot.pathfinder.goto(new goals.GoalLookAtBlock(pos, steve.bot.world, { reach: 4 })), 30000)
   } catch (err) {

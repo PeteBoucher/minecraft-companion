@@ -1,7 +1,7 @@
 // Gestures: body language while the brain thinks and talks.
 
 const steve = require('./steve')
-const { resume } = require('./buddy')
+const { resume } = require('./activity')
 const { faceSpeaker } = require('./players')
 const { sleep } = require('./util')
 

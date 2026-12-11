@@ -2,7 +2,8 @@
 
 const { goals } = require('mineflayer-pathfinder')
 const steve = require('../steve')
-const { resume, waitOutFight } = require('../buddy')
+const { become, doneWorking } = require('../activity')
+const { waitOutFight } = require('../buddy')
 const { holdToolFor, nextTarget } = require('./blocks')
 const { collectAround, dropsNear, pickUpDrops, unreachableDrops } = require('./pickup')
 const { keepProtectionFresh, mayBreak, protectZones } = require('./protect')
@@ -28,7 +29,7 @@ function startErrand (msg) {
     startY: Math.floor(steve.bot.entity.position.y), trees: 0, planted: 0, unplanted: 0 }
   steve.errand.start = haveAll(steve.errand)
   unreachableDrops.clear()
-  steve.following = steve.showing = steve.fighting = null
+  become('working')
   protectZones(msg.protect)
   console.log(`[body] errand: ${want} ${msg.item} from ${[...targets].join(', ')}`)
   runErrand(steve.errand).catch((err) => finishErrand('error', { error: err.message }))
@@ -86,7 +87,7 @@ function finishErrand (reason, extra = {}) {
   const e = steve.errand
   if (!e) return
   steve.errand = null
-  resume() // standing still, or following whoever just called him back
+  doneWorking() // standing still, or following whoever just called him back
   const got = Math.max(0, haveAll(e) - e.start)
   console.log(`[body] errand ${reason}: ${got} of ${e.want} ${e.item}`)
   const trees = e.how === 'tree' ? { trees: e.trees, planted: e.planted, unplanted: e.unplanted } : {}

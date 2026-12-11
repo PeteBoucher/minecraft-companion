@@ -1,6 +1,7 @@
 // Archaeology: spotting suspicious sand and gravel near the player.
 
 const steve = require('./steve')
+const { withWhom } = require('./activity')
 const { guardedPlayer } = require('./buddy')
 const { emit } = require('./link')
 const { nearestPlayerTo } = require('./players')
@@ -36,7 +37,7 @@ function digScanTick () {
 }
 
 function scanForDigSite () {
-  const name = steve.showing ? steve.showing.username : steve.following
+  const name = withWhom()
   const buddy = guardedPlayer()
   if (!buddy) return
   const now = Date.now()

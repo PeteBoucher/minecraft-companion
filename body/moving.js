@@ -2,7 +2,8 @@
 
 const { Movements } = require('mineflayer-pathfinder')
 const steve = require('./steve')
-const { resume, unreachable } = require('./buddy')
+const { doneShowing, resume, showingWhat } = require('./activity')
+const { unreachable } = require('./buddy')
 const { woodenDoorIds } = require('./doors')
 const { emit } = require('./link')
 
@@ -21,9 +22,8 @@ function installMoving () {
       resume()
       return
     }
-    if (steve.showing) {
-      steve.showing = null
-      resume()
+    if (showingWhat()) {
+      doneShowing()
       return
     }
     if (!steve.errand) {
@@ -61,7 +61,12 @@ function watchForStuck () {
     console.log('[body] stuck, giving up on this path')
     steve.bot.pathfinder.setGoal(null)
     if (steve.errand) return // the errand skips that block and tries another
-    if (steve.fighting || steve.showing) { steve.fighting = steve.showing = null; resume(); return }
+    if (steve.fighting || showingWhat()) {
+      steve.fighting = null
+      if (showingWhat()) doneShowing()
+      else resume()
+      return
+    }
     emit({ type: 'path_failed', reason: 'stuck' })
   }
 }

@@ -3,6 +3,7 @@
 const { Vec3 } = require('vec3')
 const { goals } = require('mineflayer-pathfinder')
 const steve = require('../steve')
+const { become } = require('../activity')
 const { withTimeout } = require('../util')
 const { have } = require('../world')
 
@@ -51,7 +52,7 @@ async function craft (msg) {
     if (!table) return { ok: false, reason: 'no_table', message: 'there is no crafting table nearby' }
   }
   const where = { x: table.position.x, y: table.position.y, z: table.position.z }
-  steve.following = steve.showing = steve.fighting = null
+  become('idle')
   try {
     await withTimeout(steve.bot.pathfinder.goto(new goals.GoalLookAtBlock(table.position, steve.bot.world, { reach: 4 })), 30000)
   } catch (err) {

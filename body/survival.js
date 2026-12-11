@@ -1,7 +1,7 @@
 // Staying alive: swimming, and backing off when hurt.
 
 const steve = require('./steve')
-const { resume } = require('./buddy')
+const { resume } = require('./activity')
 const { emit } = require('./link')
 const { weaponTick } = require('./weapons')
 

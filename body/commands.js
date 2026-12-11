@@ -94,4 +94,4 @@ async function handle (msg) {
   }
 }
 
-module.exports = { handle }
+module.exports = { act, handle }

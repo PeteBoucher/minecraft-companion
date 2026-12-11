@@ -3,6 +3,7 @@
 const { Vec3 } = require('vec3')
 const { goals } = require('mineflayer-pathfinder')
 const steve = require('./steve')
+const { become, doneShowing, resume, showingWhat, withWhom } = require('./activity')
 const { playerEntity, withPlayer } = require('./players')
 const { sleep } = require('./util')
 const { holdBestWeapon } = require('./weapons')
@@ -41,16 +42,6 @@ function installBuddy () {
   steve.bot.on('physicsTick', companionTick)
 }
 
-function resume () {
-  if (steve.showing) {
-    steve.bot.pathfinder.setGoal(new goals.GoalNear(steve.showing.pos.x, steve.showing.pos.y, steve.showing.pos.z, 2))
-    return
-  }
-  const buddy = steve.following && playerEntity(steve.following)
-  if (buddy && buddy.entity) steve.bot.pathfinder.setGoal(new goals.GoalFollow(buddy.entity, 2), true)
-  else steve.bot.pathfinder.setGoal(null)
-}
-
 function isHostile (e) {
   return (e.type === 'hostile' || ALSO_HOSTILE.has(e.name)) && !NEVER_ATTACK.has(e.name)
 }
@@ -64,7 +55,7 @@ const CHASE_MAX = 24 // never run further than this from Steve's spot to start a
 const BUDDY_LEASH = 24 // drop a fight when the player gets this far away, so Steve doesn't lose them
 
 function guardedPlayer () {
-  const name = steve.showing ? steve.showing.username : steve.following
+  const name = withWhom()
   const buddy = name && playerEntity(name)
   return buddy && buddy.entity ? buddy.entity : null
 }
@@ -103,8 +94,7 @@ function findThreat () {
 }
 
 function stay () {
-  steve.following = steve.showing = steve.fighting = null
-  steve.bot.pathfinder.setGoal(null)
+  become('idle')
   return { ok: true, message: 'stopped and staying put' }
 }
 
@@ -112,10 +102,7 @@ function stay () {
 function show (msg) {
   return withPlayer(msg, (target) => {
     const pos = new Vec3(Math.floor(msg.x), Math.floor(msg.y), Math.floor(msg.z))
-    steve.showing = { pos, username: target.username, until: Date.now() + 45000 }
-    steve.fighting = null
-    steve.following = target.username
-    resume()
+    become('showing', { pos, username: target.username, until: Date.now() + 45000 })
     return { ok: true, message: `walking over to show ${target.username}` }
   })
 }
@@ -124,9 +111,7 @@ function show (msg) {
 function comeTo (msg) {
   return withPlayer(msg, (target) => {
     const distance = Math.round(steve.bot.entity.position.distanceTo(target.entity.position))
-    steve.following = target.username
-    steve.showing = steve.fighting = null
-    steve.bot.pathfinder.setGoal(new goals.GoalFollow(target.entity, 2), true)
+    become('following', { username: target.username })
     return { ok: true, message: `walking to ${target.username}, ${distance} blocks away, and staying with them` }
   })
 }
@@ -134,9 +119,7 @@ function comeTo (msg) {
 function follow (msg) {
   return withPlayer(msg, (target) => {
     const distance = Math.round(steve.bot.entity.position.distanceTo(target.entity.position))
-    steve.following = target.username
-    steve.showing = steve.fighting = null
-    steve.bot.pathfinder.setGoal(new goals.GoalFollow(target.entity, 2), true)
+    become('following', { username: target.username })
     return { ok: true, message: `following ${target.username}, ${distance} blocks away` }
   })
 }
@@ -174,7 +157,7 @@ function companionTick () {
       return
     }
   }
-  if ((steve.following || steve.showing) && !steve.retreating) {
+  if (withWhom() && !steve.retreating) {
     const threat = findThreat()
     if (threat) {
       steve.fighting = threat
@@ -184,12 +167,13 @@ function companionTick () {
       return
     }
   }
-  if (steve.showing) {
-    const buddy = playerEntity(steve.showing.username)
-    const arrived = buddy.entity && buddy.entity.position.distanceTo(steve.showing.pos) < 4
-    if (arrived || now > steve.showing.until) { steve.showing = null; resume(); return }
-    if (!steve.bot.pathfinder.isMoving()) steve.bot.lookAt(steve.showing.pos.offset(0.5, 0.5, 0.5)).catch(() => {})
+  const showing = showingWhat()
+  if (showing) {
+    const buddy = playerEntity(showing.username)
+    const arrived = buddy.entity && buddy.entity.position.distanceTo(showing.pos) < 4
+    if (arrived || now > showing.until) { doneShowing(); return }
+    if (!steve.bot.pathfinder.isMoving()) steve.bot.lookAt(showing.pos.offset(0.5, 0.5, 0.5)).catch(() => {})
   }
 }
 
-module.exports = { comeTo, follow, guard, guardedPlayer, installBuddy, nearbyMobs, resume, show, stay, unreachable, waitOutFight }
+module.exports = { comeTo, follow, guard, guardedPlayer, installBuddy, nearbyMobs, show, stay, unreachable, waitOutFight }
