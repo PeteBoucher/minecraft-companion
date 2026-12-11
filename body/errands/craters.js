@@ -78,6 +78,12 @@ const craterTick = every(1000, () => {
   if (!near.length) return
   const crater = near.sort((a, b) => a.center.distanceTo(here) - b.center.distanceTo(here))[0]
   craters.splice(craters.indexOf(crater), 1)
+  // Nothing of his to fill (down a cave, next to a house): he stays where he is. (He once went
+  // down a ravine for a cave crater's drops, then found there was nothing to fill.)
+  if (!planCrater(crater.center, crater.before).length) {
+    console.log(`[body] leaving the crater at ${crater.center.floored()}: nothing of his to fill`)
+    return
+  }
   startFilling(crater)
 })
 
