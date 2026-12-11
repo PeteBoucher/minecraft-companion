@@ -1,10 +1,12 @@
 // Gathering blocks from the surface or a cliff face, without leaving pits.
 
 const steve = require('../steve')
+const { marks } = require('../marks')
 const { mayBreak } = require('./protect')
-const { blockIds, openToSky, wet } = require('../world')
+const { blockIds, exposed, openToSky, wet } = require('../world')
 
 const ERRAND_RADIUS = 48 // how far from where he is Steve looks for the next block
+const CAVE_DEPTH = 24 // ore in caves: no deeper than this below where he set off
 
 // Steve never digs holes he can't walk out of, and never digs into the ground.
 //   surface: only the top layer, one block deep: open sky (or plants) above, and never the block
@@ -12,8 +14,14 @@ const ERRAND_RADIUS = 48 // how far from where he is Steve looks for the next bl
 //   face:    only the outside of a cliff or hill: the air in front of it is open to the sky
 //            (not a crevice or cave), it's no lower than where he started, and it was open before
 //            he got there (so he never tunnels in).
+//   cave:    ore he can see: open to air on some side (a cave wall, a cliff, a ravine), never more
+//            than CAVE_DEPTH below where he set off. The air must have been there before he came:
+//            ore uncovered by ore he dug, on this errand or an earlier one, doesn't count (following a vein down, he dug himself 18
+//            blocks into a shaft he couldn't climb out of). He walks there (he never digs his
+//            way), so ore he can't reach is skipped.
 const SIDES = [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]]
 function diggable (pos, e) {
+  if (e.how === 'cave') return pos.y >= e.startY - CAVE_DEPTH && exposed(pos, marks.dug)
   if (e.how === 'face') {
     if (pos.y < e.startY) return false
     return SIDES.some(([dx, dy, dz]) => {
@@ -49,4 +57,17 @@ async function holdToolFor (block) {
   if (steve.bot.heldItem) return steve.bot.unequip('hand')
 }
 
-module.exports = { ERRAND_RADIUS, diggable, holdToolFor, nextTarget }
+// Why there's nothing to dig: the blocks in range and what ruled each out, for the log.
+function whyNone (e) {
+  const found = steve.bot.findBlocks({ matching: blockIds(e.targets), maxDistance: ERRAND_RADIUS, count: 500 })
+  const why = {}
+  for (const pos of found) {
+    const block = steve.bot.blockAt(pos)
+    const reason = !diggable(pos, e) ? (e.how === 'cave' && pos.y < e.startY - CAVE_DEPTH ? 'too deep' : 'not open')
+      : !mayBreak(block) ? 'protected' : 'skipped (no path or failed)'
+    why[reason] = (why[reason] || 0) + 1
+  }
+  return `${found.length} in range` + Object.entries(why).map(([r, n]) => `, ${n} ${r}`).join('')
+}
+
+module.exports = { ERRAND_RADIUS, diggable, holdToolFor, nextTarget, whyNone }

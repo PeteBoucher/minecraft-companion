@@ -10,28 +10,33 @@
 //                  {id, cmd: "come_to" | "follow" | "nearby", username} | {id, cmd: "stay"}
 //                  {id, cmd: "scout", blocks: [names], mobs: [names], radius} -> nearest one as `found`
 //                  {id, cmd: "show", x, y, z, username} walk over to a find, wait for the player, then follow again
+//                  {id, cmd: "defend", username} help them fight: every hostile mob within 32 blocks of them,
+//                    until it's quiet for 10 s; then {type: "all_clear", username, left} (left: ones he couldn't reach)
 //                  {id, cmd: "guard", spare: [mob names]} mobs Steve leaves alone (the player's defeat challenge)
 //                  {id, cmd: "world"} -> time (ticks into the day, 0-23999), raining, thunder, dimension
 //                  {id, cmd: "door", action: "open" | "close"} the nearest door, trapdoor or gate (walks over if needed)
 //                  {id, cmd: "gesture", kind: "nod" | "wave" | "point" | "celebrate", direction?, username?}
-//                  {id, cmd: "gather", item, items?: [names], blocks: [names], count, how: "surface" | "face" | "tree",
+//                  {id, cmd: "gather", item, items?: [names], blocks: [names], count, how: "surface" | "face" | "tree" | "cave",
 //                    protect: [{x, y, z, r}]} start an errand: dig the nearest blocks he can reach without leaving
 //                    a pit (see diggable), or fell whole trees, until he has `count` more of `items` (default [item]). Answers at once; then
 //                    {type: "errand_progress", item, got, want} and finally {type: "errand_done", reason, item, got, want}
 //                    (+ trees, planted, unplanted for trees)
-//                    (reason: done | none_left | need_tool (+block) | hurt | full | died | stopped | error)
+//                    (reason: done | none_left | need_tool (+block) | hurt | full | night | dark | died | stopped | error)
 //                  {id, cmd: "stop_work"} end the errand (so does any move command)
 //                  {id, cmd: "deposit", x, y, z, items: [names]} walk to that chest and put those items in
 //                  {id, cmd: "look_target", username} -> the chest or barrel the player is looking at, as `block`
 //                  {id, cmd: "craft", items: [names], x?, y?, z?} walk to a crafting table (that one, or the
 //                    nearest) and make the first of these he can, crafting the parts too (logs -> planks -> sticks)
 //                    -> {ok, item} or {ok: false, reason: no_table | far | missing, table?}
+//   When a creeper blows up near him and he's free, he fills the crater with dirt, then
+//   {type: "crater", reason, placed, left, username} (reason: done | no_dirt | out_of_dirt | nothing_to_fill |
+//   stuck | stopped | hurt | died | error; username: who he was with, if anyone)
 //   While following (or showing), Steve fights hostile mobs near the player.
 //   Commands with an id get exactly one reply: {type: "result", id, ok, message}.
 //   Movement outcomes arrive later as {type: "goal_reached"} or {type: "path_failed", reason}.
 
 const steve = require('./steve')
-const { comeTo, follow, guard, nearbyMobs, show, stay } = require('./buddy')
+const { comeTo, defend, follow, guard, nearbyMobs, show, stay } = require('./buddy')
 const { useDoorOnRequest } = require('./doors')
 const { craft } = require('./errands/craft')
 const { deposit } = require('./errands/deposit')
@@ -54,6 +59,7 @@ const COMMANDS = {
   gesture: startGesture,
   world: worldNow,
   guard,
+  defend,
   stay,
   show,
   come_to: comeTo,

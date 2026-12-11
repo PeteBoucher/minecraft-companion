@@ -364,3 +364,28 @@ def test_advancements_come_with_a_celebration_hop():
     reactions, _, _ = make()
     reactions.on_body({"type": "advancement", "username": SAM, "title": "[Stone Age]", "kind": "task"})
     assert run(reactions.tick({SAM}))[0].gesture == "celebrate"
+
+
+def test_a_filled_crater_gets_a_word_and_a_missing_dirt_one_says_what_it_needs():
+    reactions, _, _ = make()
+    reactions.on_body({"type": "crater", "reason": "done", "placed": 14, "left": 0, "username": SAM})
+    [said] = run(reactions.tick({SAM}))
+    assert "filled it with 14 dirt" in said.fact
+    reactions, _, _ = make()
+    reactions.on_body({"type": "crater", "reason": "no_dirt", "placed": 0, "left": 14, "username": SAM})
+    [said] = run(reactions.tick({SAM}))
+    assert "need 14 more dirt" in said.fact
+    reactions, _, _ = make()
+    reactions.on_body({"type": "crater", "reason": "nothing_to_fill", "placed": 0, "left": 0, "username": SAM})
+    assert run(reactions.tick({SAM})) == []
+
+
+def test_all_clear_after_a_fight_and_says_if_some_were_out_of_reach():
+    reactions, _, _ = make()
+    reactions.on_body({"type": "all_clear", "username": SAM, "left": 0})
+    [said] = run(reactions.tick({SAM}))
+    assert "all clear" in said.fact and "reach" not in said.fact
+    reactions, _, _ = make()
+    reactions.on_body({"type": "all_clear", "username": SAM, "left": 2})
+    [said] = run(reactions.tick({SAM}))
+    assert "2 more are out of his reach" in said.fact

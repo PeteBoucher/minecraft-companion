@@ -4,6 +4,8 @@
 const { Vec3 } = require('vec3')
 const steve = require('../steve')
 
+const data = require('minecraft-data')('26.1') // only for how much light a block gives
+
 const EMPTY = /^(air|cave_air|water|short_grass|tall_grass|fern)$/
 
 function fakeWorld ({ at = new Vec3(0, 65, 0) } = {}) {
@@ -26,7 +28,7 @@ function fakeWorld ({ at = new Vec3(0, 65, 0) } = {}) {
     blockAt: block,
     registry: {
       get blocksByName () { return Object.fromEntries(names().map((n) => [n, { name: n, id: n }])) },
-      get blocksArray () { return names().map((n) => ({ name: n, id: n })) }
+      get blocksArray () { return names().map((n) => ({ name: n, id: n, emitLight: data.blocksByName[n]?.emitLight ?? 0 })) }
     },
     findBlocks ({ matching, useExtraInfo, maxDistance = 64, count = 1, point }) {
       const from = point || bot.entity.position

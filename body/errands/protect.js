@@ -1,6 +1,7 @@
 // What an errand may break: natural blocks only, never near anything built or in a protected area.
 
 const steve = require('../steve')
+const { marks } = require('../marks')
 
 // Natural ground and plants: the only blocks an errand may break, besides its own targets (which
 // must also pass mayBreak). Never ores unless asked for, logs (they could be a house wall) or anything crafted.
@@ -9,6 +10,8 @@ const NATURAL = new Set(['stone', 'deepslate', 'granite', 'diorite', 'andesite',
   'red_sandstone', 'snow', 'snow_block', 'short_grass', 'tall_grass', 'fern', 'large_fern', 'dead_bush',
   'moss_block', 'moss_carpet', 'netherrack'])
 const isNatural = (name) => NATURAL.has(name) || name.endsWith('_leaves')
+// Natural ground he can walk up: not plants, leaves or anything built.
+const isGround = (name) => NATURAL.has(name) && !/_grass$|fern|bush|carpet/.test(name)
 // Blocks that mean "players built this": nothing within PROTECT_GAP of one is ever broken.
 // Villages are made of these too, so they're safe as well.
 const BUILT = /_planks|_door|_trapdoor|_fence|_slab|_stairs|_wall|glass|_bed$|chest|barrel|furnace|smoker|crafting_table|torch|lantern|_carpet|_wool$|bricks|_sign|ladder|rail$|_concrete|glazed_terracotta|bookshelf|anvil|campfire|hopper|composter|lectern|cobblestone|smooth_|polished_|chiseled_|cut_|stripped_|farmland|dirt_path|hay_block|bell|scaffolding|flower_pot|_table$|loom|grindstone|stonecutter|cauldron|brewing_stand|beacon|jukebox|note_block|_button|lever|pressure_plate|redstone_(wire|torch|lamp|block)|repeater|comparator|piston|dispenser|dropper|observer|_banner|iron_bars|chain$|candle|shelf|copper_bulb|crafter|spawner/
@@ -24,6 +27,7 @@ function refreshProtection () {
   const ids = steve.bot.registry.blocksArray.filter((b) => BUILT.test(b.name)).map((b) => b.id)
   const set = new Set()
   for (const p of steve.bot.findBlocks({ matching: ids, maxDistance: PROTECT_SCAN, count: 4000 })) {
+    if (marks.torches.has(p.toString())) continue // a torch he put up himself
     for (let dx = -PROTECT_GAP; dx <= PROTECT_GAP; dx++) {
       for (let dy = -PROTECT_GAP; dy <= PROTECT_GAP; dy++) {
         for (let dz = -PROTECT_GAP; dz <= PROTECT_GAP; dz++) set.add(`${p.x + dx},${p.y + dy},${p.z + dz}`)
@@ -59,4 +63,10 @@ function mayBreak (block) {
   return !nearBuilds.has(`${p.x},${p.y},${p.z}`) && !inZone(p)
 }
 
-module.exports = { keepProtectionFresh, mayBreak, protectZones }
+// Next to something built, or in a protected area: he leaves it as it is (a creeper hole in a
+// house wall is for its owner to mend).
+function nearBuilt (p) {
+  return nearBuilds.has(`${p.x},${p.y},${p.z}`) || inZone(p)
+}
+
+module.exports = { isGround, keepProtectionFresh, mayBreak, nearBuilt, protectZones }

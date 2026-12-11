@@ -32,6 +32,7 @@ DAILY_LIMIT = {"common": 256, "uncommon": 64, "rare": 16}  # per item per day, f
 MAX_QUEUE = 8
 CRAFTABLE = ("stone", "wooden")  # tool materials Steve makes himself at a crafting table, best first
 WOOD_FOR_A_TOOL = 3  # logs: enough planks and sticks for any wooden or stone tool
+TORCHES_FOR_A_CAVE = 4  # he won't go into caves for ore with fewer: he lights the way (left wall going in)
 ERRAND_MAX_S = 600  # he comes back with what he has after 10 minutes
 WAIT_FOR_TOOL_S = 300  # an errand he couldn't start for want of a tool starts by itself if he's given one this soon
 STORAGE_ZONE = 8  # blocks around the storage chest Steve never digs
@@ -46,12 +47,17 @@ WHY = {
     "full": "his pockets are full (a player can ask for their stuff back to make room)",
     "died": "he was knocked out (he keeps his things)",
     "error": "something went wrong",
+    "night": "night fell, so he came home before the monsters came out (sent out at night, he would have carried on)",
+    "dark": "he ran out of torches in a dark cave, so he came back out (he lights the way as he goes)",
 }
 NONE_LEFT = {  # what "none left" means for each way of gathering, so players know where to take him
     "surface": "there's none left on the surface within about 48 blocks (he only takes the top layer, never digs pits)",
     "face": ("there's no bare cliff or hillside within about 48 blocks (he only takes stone from faces open to the "
              "sky, never from caves, pits or under the ground): take him somewhere with a bare cliff"),
     "tree": "there are no more trees he can fell within about 48 blocks (he leaves giant trees he can't reach the top of)",
+    "cave": ("there's no ore he can see and walk to within about 48 blocks (he only takes ore showing in a cave, ravine "
+             "or cliff, at most 24 blocks below where he set off, and never digs tunnels to it). He can't go looking "
+             "for a cave by himself: if they want ore, they can take him to one and ask again"),
 }
 
 
@@ -62,7 +68,7 @@ class Gatherable:
     tool: str | None  # pickaxe, shovel, axe
     tier: str
     rarity: str
-    how: str = "surface"  # surface: the top layer only; face: the sides of cliffs and hills; tree: whole trees
+    how: str = "surface"  # surface: the top layer; face: the sides of cliffs and hills; tree: whole trees; cave: ore he can see
     items: tuple[str, ...] = ()  # what counts towards the errand (any kind of log); default just the item
 
     @property
@@ -104,7 +110,7 @@ class GatherBook:
             assert tier in TIER, f"{key}: unknown tier {tier}"
             assert entry.get("rarity", "common") in DAILY_LIMIT, f"{key}: unknown rarity {entry.get('rarity')}"
             how = entry.get("how", "surface")
-            assert how in ("surface", "face", "tree"), f"{key}: unknown way to dig {how}"
+            assert how in ("surface", "face", "tree", "cave"), f"{key}: unknown way to dig {how}"
             self.items[key] = Gatherable(key, tuple(entry["blocks"]), entry.get("tool"), tier,
                                          entry.get("rarity", "common"), how, tuple(entry.get("items") or ()))
             for name in [key, key.replace("_", " "), *(entry.get("names") or [])]:
@@ -261,9 +267,10 @@ class Errands:
         self._come_to: Callable[[str], Awaitable[dict]] | None = None
         self._give_back: Callable[..., Awaitable[dict]] | None = None
 
-    def connect(self, come_to: Callable[[str], Awaitable[dict]], give_back: Callable[..., Awaitable[dict]]) -> None:
-        """Steve's own moves and hand-overs live in the Toolbox, which also starts errands."""
-        self._come_to, self._give_back = come_to, give_back
+    def connect(self, come_to: Callable[[str], Awaitable[dict]], give_back: Callable[..., Awaitable[dict]],
+                keep: Callable[[list[str]], None] = lambda items: None) -> None:
+        """Steve's own moves, hand-overs and what he keeps live in the Toolbox, which also starts errands."""
+        self._come_to, self._give_back, self._keep = come_to, give_back, keep
 
     @property
     def busy(self) -> bool:
@@ -335,12 +342,20 @@ class Errands:
             result["message"] += f". {limit}"
         return result
 
+    async def _torches(self) -> int:
+        return sum(s.count for s in await self._game.bot_items() if s.item == "torch")
+
     async def _has_tool(self, what: Gatherable) -> bool:
         return not what.tool or any(what.can_use(s.item) for s in await self._game.bot_items())
 
     async def _set_off(self, r: Request, what: Gatherable) -> dict:
         """Starts an errand, first making the tool it needs if he hasn't got one: at a crafting table
-        near him, from what he carries, or from wood he chops for it first."""
+        near him, from what he carries, or from wood he chops for it first. Caves need torches too."""
+        if what.how == "cave" and (torches := await self._torches()) < TORCHES_FOR_A_CAVE:
+            self._needs_tool = (r, self._clock())  # torches given to him start it
+            return _fail(f"to look for {what.name} in caves Steve needs some torches (at least {TORCHES_FOR_A_CAVE}; "
+                         f"he has {torches}): he lights the way, on the left wall going in, so they point the way out. "
+                         f"Ask {self._call(r.player)} to give him some to keep")
         if await self._has_tool(what):
             return await self._begin(r, what)
         made = await self._make_tool(what)
@@ -349,7 +364,7 @@ class Errands:
             if result["ok"]:
                 result["message"] = f"Steve {made['message']} first. {result['message']}"
             return result
-        if made.get("reason") == "missing":
+        if made.get("reason") == "missing" and what.tier == "wooden":  # wood is all a wooden tool takes
             wood = self._book.find("logs")
             if wood and self.left_today(wood) >= WOOD_FOR_A_TOOL:
                 return await self._begin(Request(r.player, wood.item, WOOD_FOR_A_TOOL), wood, then=r)
@@ -427,19 +442,23 @@ class Errands:
             self._pause_queue()
 
     def halt(self) -> None:
-        """Told to stop or stay: the body drops the errand and Steve stays where he is. The queue waits."""
+        """Told to stop or stay: the body drops the errand and Steve stays where he is. The queue waits,
+        and so does an errand waiting for torches or a tool: he doesn't set off when he picks them up."""
         if self.current:
             self.current.staying = True
-            self._pause_queue()
+        self._pause_queue()
 
     def _pause_queue(self) -> None:
-        if self._store.queue():
+        if self._store.queue() or self._needs_tool:
             self._store.paused = True
 
     def carry_on(self) -> dict:
         """'Steve, carry on': the queue goes again (the next errand starts on the next tick)."""
         waiting = self._store.queue()
         self._store.paused = False
+        if not waiting and self._needs_tool:
+            return {"ok": True, "message": f"Steve goes back to {self._describe(self._needs_tool[0])} once he "
+                                           "has what it needs"}
         if not waiting:
             return {"ok": True, "message": "Steve has no errands waiting"}
         return {"ok": True, "message": f"Steve carries on with his errands: {len(waiting)} waiting, next "
@@ -485,13 +504,35 @@ class Errands:
                                        "end there, and Steve never digs near it"}
 
     async def tick(self) -> list[Event]:
-        """Too long out: he stops and comes back with what he has. Free: he starts the next errand."""
+        """Too long out: he stops and comes back with what he has. Free: he goes back to an errand
+        that was waiting for torches or a tool once he has them, else starts the next errand."""
         e = self.current
         if e and not e.timed_out and self._clock() - e.started > ERRAND_MAX_S:
             e.timed_out = True
             log.info("errand took too long; stopping")
             await self._body.request("stop_work")
+        if (resumed := await self._resume_when_ready()) is not None:
+            return [resumed]
         return await self._next()
+
+    async def _resume_when_ready(self) -> Event | None:
+        """Dropped at his feet rather than handed over with a word, torches or a tool never reach
+        got_tool: so while an errand waits for them, he checks what he carries."""
+        if self.busy or self._store.paused or self._needs_tool is None \
+                or self._clock() - self._needs_tool[1] > WAIT_FOR_TOOL_S:
+            return None
+        r = self._needs_tool[0]
+        what = self._book.find(r.item)
+        if what is None or (what.how == "cave" and await self._torches() < TORCHES_FOR_A_CAVE) \
+                or not await self._has_tool(what):
+            return None
+        items = await self._game.bot_items()
+        self._keep(sorted({s.item for s in items if s.item == "torch" or (what.tool and what.can_use(s.item))}))
+        result = await self.got_tool()
+        if result is None:
+            return None
+        return Event(r.player, "errand", f"Steve picked up what he was waiting for, so he's off again: "
+                                         f"{result['message']}. Tell them in one short sentence.")
 
     async def _next(self) -> list[Event]:
         """The next errand in the queue, if he's free and it isn't paused. One that can't start
@@ -561,6 +602,11 @@ class Errands:
             why = WHY.get(reason, "")
         if reason == "need_tool":
             why = f"{event.get('block', 'that').replace('_', ' ')} needs {e.what.tool_name() if e.what.tool else 'a better tool'}"
+        if reason in ("dark", "need_tool") and got < e.count:  # given what he lacks, he goes back for the rest
+            self._needs_tool = (Request(e.player, e.what.item, e.count - got, e.deliver), self._clock())
+            lacks = "some torches" if reason == "dark" else (e.what.tool_name() if e.what.tool else "a better tool")
+            why += (f". Given {lacks} to keep (handed over or dropped at his feet), he goes back for the other "
+                    f"{e.count - got} by himself")
         summary = (f"gathered all {got} {e.what.name}" if reason == "done"
                    else f"found none because {why}" if got == 0 and reason == "none_left"
                    else f"stopped after {got} of {e.count} {e.what.name} because {why}")

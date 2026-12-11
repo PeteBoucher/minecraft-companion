@@ -404,3 +404,11 @@ def test_look_it_up_prefers_steves_notes_then_the_wiki():
     assert run(box, "look_it_up", {"topic": "sniffer"})["message"] == (
         "from the Minecraft Wiki page 'Sniffer': A sniffer digs up seeds.")
     assert run(box, "look_it_up", {"topic": "unicorn"})["ok"] is False
+
+
+def test_help_me_fight_sends_him_to_defend_the_speaker_and_he_keeps_up_with_them():
+    body = FakeBody()
+    box, _ = make(body=body)
+    assert run(box, "defend", {}, asker=".CraftySam")["ok"]
+    assert body.requests[-1] == ("defend", {"username": ".CraftySam"})
+    assert box.following() == ".CraftySam"  # the leash keeps him with them

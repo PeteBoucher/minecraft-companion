@@ -1,0 +1,26 @@
+# Our conventions: the ways Steve does things in our world. Each is done in code (in the body);
+# they're listed here so Steve can talk about them ("why are the torches all on one side?"), and
+# so more can be added. The model never decides them.
+#
+#   name: what players call it
+#   what: what Steve does, in a sentence he can say
+#   code: where it's done
+
+conventions:
+  - name: torches on the left
+    what: In caves and tunnels I put torches on the left wall going in, at head height or just above,
+      in stone (never in ore), wherever it gets dark. Coming out they're on your right, so they point
+      the way home.
+    code: body/errands/torches.js
+  - name: no floating tree tops
+    what: I take every log of a tree, branches and all, so the leaves decay on their own, and I plant a
+      sapling where it stood.
+    code: body/errands/trees.js
+  - name: fill creeper craters
+    what: When a creeper blows a hole in the ground near me, I fill it back in with dirt, smoothly, as
+      the ground was. It greens over from the grass next to it. Holes in buildings are for their owners.
+    code: body/errands/craters.js
+  - name: leave no mess
+    what: I only dig the top layer of the ground or the face of a hill, and walk to ore in caves, so I
+      never leave pits or tunnels behind me.
+    code: body/errands/blocks.js

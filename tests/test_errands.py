@@ -649,3 +649,68 @@ def test_asking_for_more_than_a_stack_says_so():
     errands, *_ = make()
     result = run(errands.start("BuilderAlex", "sand", 100, "me"))
     assert errands.current.count == 64 and "One stack (64) per errand" in result["message"]
+
+
+STONE_PICK_TORCHES = ('Steve has the following entity data: [{count: 1, Slot: 0b, id: "minecraft:stone_pickaxe"}, '
+                      '{count: 12, Slot: 1b, id: "minecraft:torch"}]')
+STONE_PICK = 'Steve has the following entity data: [{count: 1, Slot: 0b, id: "minecraft:stone_pickaxe"}]'
+
+
+def test_ore_comes_from_caves_by_its_everyday_name():
+    book = GatherBook.load()
+    assert book.find("iron").item == "raw_iron" and book.find("iron").how == "cave"
+    assert book.find("coal").tier == "wooden" and book.find("gold").tier == "iron"
+    assert "deepslate_iron_ore" in book.find("iron ore").blocks
+
+
+def test_caves_need_torches_and_a_gift_of_them_starts_it():
+    body = FakeBody()
+    errands, rcon, *_ = make({"data get entity Steve Inventory": STONE_PICK}, body=body)
+    result = run(errands.start("BuilderAlex", "iron", 5, "me"))
+    assert not result["ok"] and "torches" in result["message"] and "Alex" in result["message"]
+    rcon.answers["data get entity Steve Inventory"] = STONE_PICK_TORCHES
+    assert run(errands.got_tool())["ok"]
+    cmd, params = body.requests[-1]
+    assert cmd == "gather" and params["how"] == "cave" and "iron_ore" in params["blocks"]
+
+
+def test_he_wont_chop_wood_for_a_stone_pickaxe():
+    body = FakeBody({"craft": {"ok": False, "reason": "missing", "message": "not enough cobblestone"}})
+    errands, *_ = make({"data get entity Steve Inventory": PICKAXE.replace("wooden_pickaxe", "torch").replace(
+        "count: 1", "count: 12")}, body=body)
+    result = run(errands.start("BuilderAlex", "iron", 5, "me"))
+    assert not result["ok"] and "pickaxe" in result["message"]
+    assert "gather" not in [c for c, _ in body.requests]
+
+
+def test_out_of_torches_he_goes_back_for_the_rest_once_some_are_dropped():
+    body = FakeBody()
+    errands, rcon, *_ = make({"data get entity Steve Inventory": STONE_PICK_TORCHES}, body=body)
+    kept = []
+    errands.connect(errands._come_to, errands._give_back, keep=kept.extend)
+    assert run(errands.start("BuilderAlex", "iron", 5, "me"))["ok"]
+    rcon.answers["data get entity Steve Inventory"] = STONE_PICK
+    done = run(errands.on_body({"type": "errand_done", "reason": "dark", "item": "raw_iron", "got": 3, "want": 5}))
+    assert "torches" in done[-1].message and "other 2" in done[-1].message
+    assert run(errands.tick()) == []  # still none: nothing happens
+    rcon.answers["data get entity Steve Inventory"] = STONE_PICK_TORCHES  # dropped at his feet, no word said
+    [resumed] = run(errands.tick())
+    assert resumed.player == "BuilderAlex" and errands.busy
+    cmd, params = body.requests[-1]
+    assert cmd == "gather" and params["count"] == 2 and params["how"] == "cave"
+    assert "torch" in kept and "stone_pickaxe" in kept
+
+
+def test_told_to_stay_while_he_waits_for_torches_he_stays_until_carry_on():
+    body = FakeBody()
+    errands, rcon, *_ = make({"data get entity Steve Inventory": STONE_PICK_TORCHES}, body=body)
+    errands.connect(errands._come_to, errands._give_back, keep=lambda items: None)
+    run(errands.start("BuilderAlex", "iron", 5, "me"))
+    rcon.answers["data get entity Steve Inventory"] = STONE_PICK
+    run(errands.on_body({"type": "errand_done", "reason": "dark", "item": "raw_iron", "got": 3, "want": 5}))
+    errands.halt()  # "Steve, stay here"
+    rcon.answers["data get entity Steve Inventory"] = STONE_PICK_TORCHES
+    assert run(errands.tick()) == [] and not errands.busy
+    assert "once he has what it needs" in errands.carry_on()["message"]
+    [resumed] = run(errands.tick())
+    assert resumed.player == "BuilderAlex" and errands.busy

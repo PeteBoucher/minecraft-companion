@@ -150,6 +150,20 @@ class Reactions:
         except Exception:
             log.exception("dig tip for %s failed", player)
 
+    def _crater(self, event: dict) -> None:
+        """He filled a creeper crater (our convention), or couldn't: a word to whoever he's with."""
+        reason, placed, left = str(event.get("reason")), int(event.get("placed", 0)), int(event.get("left", 0))
+        user = str(event.get("username") or "")
+        if reason == "done" and placed:
+            self._push(Reaction(user, f"A creeper blew a hole in the ground and you (Steve) filled it with {placed} dirt "
+                                      "(it will grow grass again)",
+                                "Say so in one short, cheerful sentence.", priority=SCENERY))
+        elif reason in ("no_dirt", "out_of_dirt") and user:
+            more = f"{left} more dirt" if left else "some dirt"
+            self._push(Reaction(user, f"A creeper blew a hole in the ground nearby and you (Steve) need {more} to fill "
+                                      "it; dirt given to you (or that you gather) and you'll fill it",
+                                "Say so in one short sentence.", priority=SCENERY))
+
     def on_body(self, event: dict) -> None:
         kind, user = event.get("type"), event.get("username", "")
         if kind == "death" and user == self._game.bot_name:
@@ -157,6 +171,14 @@ class Reactions:
             self._push(Reaction("", f"You (Steve) were just defeated ({text or 'Steve died'}) and respawned; your body is "
                                     "on its way back to the players with all your gear",
                                 "Make a funny, brave joke about it in one short sentence (you're fine!).", priority=CHEER))
+        elif kind == "all_clear" and user:
+            left = int(event.get("left", 0))
+            rest = (f"; {left} more are out of his reach (up high or behind walls)" if left else "")
+            self._push(Reaction(user, f"You (Steve) helped {self._call(user)} fight off the mobs around them and "
+                                      f"it's all clear now{rest}",
+                                "Say so in one short, triumphant sentence.", priority=CHEER))
+        elif kind == "crater":
+            self._crater(event)
         elif kind == "dig_site" and user:
             self._dig_site(user, str(event.get("what")), str(event.get("block") or "suspicious_gravel"))
         elif kind == "hurt":

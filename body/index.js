@@ -22,11 +22,16 @@ const { installArchaeology } = require('./archaeology')
 const { installBuddy } = require('./buddy')
 const { handle } = require('./commands')
 const { installDoors } = require('./doors')
+const { installCraters } = require('./errands/craters')
 const { finishErrand } = require('./errands/index')
+const { installTorches } = require('./errands/torches')
 const { emit, serve } = require('./link')
+const { loadMarks } = require('./marks')
 const { installMoving } = require('./moving')
 const { forgetWeather, installRelay } = require('./relay')
 const { installSurvival } = require('./survival')
+
+loadMarks()
 
 const cfg = {
   host: process.env.MC_HOST || 'localhost',
@@ -77,6 +82,8 @@ function startBot () {
     installBuddy()
     installSurvival()
     installArchaeology()
+    installTorches()
+    installCraters()
     console.log(`[body] spawned as ${steve.bot.username}`)
     emit({ type: 'spawn', username: steve.bot.username })
   })
