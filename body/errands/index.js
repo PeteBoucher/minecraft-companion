@@ -9,9 +9,10 @@ const { inTheDark } = require('./torches')
 const { fellTree, nextTree } = require('./trees')
 const { emit } = require('../link')
 const { markDug } = require('../marks')
-const { walkWithinReach } = require('../moving')
+const { onlyClimbable, walkWithinReach } = require('../moving')
 const { isDay } = require('../relay')
 const { RETREAT_HP } = require('../survival')
+const { sleep } = require('../util')
 const { have, roomFor } = require('../world')
 
 // Everything this errand counts: one item, or several (any kind of log).
@@ -35,6 +36,7 @@ function startErrand (msg) {
     startY: Math.floor(steve.bot.entity.position.y), trees: 0, planted: 0, unplanted: 0, byDay: isDay() }
   steve.errand.start = haveAll(steve.errand)
   unreachableDrops.clear()
+  onlyClimbable(how === 'cave')
   become('working')
   protectZones(msg.protect)
   console.log(`[body] errand: ${want} ${msg.item} from ${[...targets].join(', ')}`)
@@ -84,8 +86,14 @@ async function runErrand (e) {
       if (e.stop) continue
       const now = steve.bot.blockAt(pos)
       if (!now || !e.targets.has(now.name) || !mayBreak(now)) { skip.add(pos.toString()); continue }
-      await holdToolFor(now)
-      await steve.bot.dig(now, true)
+      await handsFree()
+      steve.hands = 'tool'
+      try {
+        await holdToolFor(now)
+        await steve.bot.dig(now, true)
+      } finally {
+        steve.hands = null
+      }
       e.dug.add(pos.toString())
       if (e.how === 'cave') markDug(pos)
       await pickUpDrops(pos)
@@ -101,12 +109,19 @@ function finishErrand (reason, extra = {}) {
   const e = steve.errand
   if (!e) return
   steve.errand = null
+  onlyClimbable(false)
   doneWorking() // standing still, or following whoever just called him back
   if (e.report) return e.report(reason, extra) // not a gathering errand: it says how it went itself
   const got = Math.max(0, haveAll(e) - e.start)
   console.log(`[body] errand ${reason}: ${got} of ${e.want} ${e.item}`)
   const trees = e.how === 'tree' ? { trees: e.trees, planted: e.planted, unplanted: e.unplanted } : {}
   emit({ type: 'errand_done', reason, item: e.item, got, want: e.want, ...trees, ...extra })
+}
+
+// Putting up a torch takes a moment: he finishes it before he takes his pickaxe out (once the two
+// overlapped and he tried to place the pickaxe on the wall).
+async function handsFree () {
+  for (let i = 0; i < 20 && steve.hands; i++) await sleep(100)
 }
 
 // Tell the errand to stop; it reports and ends at its next step.

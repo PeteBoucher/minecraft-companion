@@ -2,7 +2,7 @@ const { test } = require('node:test')
 const assert = require('node:assert/strict')
 const { Vec3 } = require('vec3')
 const { fakeWorld } = require('./fake-world')
-const { inTheDark, justLit, leftOf, leftWallSpot, noteTorch } = require('../errands/torches')
+const { inTheDark, justLit, leftOf, leftWallSpot, lightAt, noteTorch } = require('../errands/torches')
 const { diggable } = require('../errands/blocks')
 const { markDug, marks } = require('../marks')
 
@@ -74,14 +74,19 @@ test('cave ore uncovered by ore he dug himself is left: no following a vein into
   assert.equal(diggable(new Vec3(0, 60, 0), e), true, 'the same air, open before he came: fine')
 })
 
-test('the light decides where a torch is needed: not near a torch or lava, nor in daylight', () => {
-  const w = fakeWorld({ at: new Vec3(0, 20, 0) })
+test('the light decides where a torch is needed: not near a torch or lava, nor under the sky', () => {
+  const roof = (w) => { for (let x = -15; x <= 15; x++) for (let z = -15; z <= 15; z++) w.set(x, 23, z, 'stone') }
+  let w = fakeWorld({ at: new Vec3(0, 20, 0) })
+  roof(w)
   assert.equal(inTheDark(), true, 'pitch dark')
-  w.lit(0, 21, 0, 6) // a torch 8 blocks back, or lava nearby
+  w.set(-1, 21, 8, 'wall_torch') // 9 blocks back: light 5 at his head
+  assert.equal(lightAt(new Vec3(0, 21, 0)), 5)
   assert.equal(inTheDark(), false)
-  w.lit(0, 21, 0, 3)
-  assert.equal(inTheDark(), true, 'the last torch is fading: time for the next')
-  w.lit(0, 21, 0, 0, 15)
+  w.set(-1, 21, 8, 'air').set(-1, 21, 11, 'wall_torch') // 12 back: 2, fading
+  assert.equal(inTheDark(), true, 'time for the next')
+  w.set(3, 19, 4, 'lava') // lava lights the way: no torch
+  assert.equal(inTheDark(), false)
+  w = fakeWorld({ at: new Vec3(0, 20, 0) })
   assert.equal(inTheDark(), false, 'open to the sky')
 })
 

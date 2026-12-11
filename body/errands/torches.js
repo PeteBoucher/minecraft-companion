@@ -7,7 +7,7 @@ const { Vec3 } = require('vec3')
 const steve = require('../steve')
 const { markTorch } = require('../marks')
 const { every } = require('../util')
-const { have } = require('../world')
+const { have, openToSky } = require('../world')
 
 // Light below this (from the sky, or from torches and lava) is dark enough to light. A torch's light
 // is 14 beside it and one less each block away, so the next goes up about 10 blocks on: enough to
@@ -21,7 +21,6 @@ const WALL_REACH = 3 // how far to his left he looks for a wall
 // hides the ore), dirt or gravel.
 const STONE = new Set(['stone', 'deepslate', 'granite', 'diorite', 'andesite', 'tuff', 'calcite',
   'dripstone_block', 'sandstone', 'red_sandstone', 'smooth_basalt', 'blackstone', 'basalt'])
-let placing = false
 let lastTorch = null // { at: Vec3, when }
 let trail = null // where he was when his course was last worked out
 let course = 0 // the way he's going (a yaw), from how he moves, not where he looks: digging
@@ -38,15 +37,31 @@ const torchTick = every(500, () => {
     course = Math.atan2(-(at.x - trail.x), -(at.z - trail.z)) // mineflayer's yaw: north is 0, west is π/2
     trail = at.clone()
   }
-  if (placing || !steve.errand || steve.errand.how !== 'cave' || steve.fighting || steve.bot.targetDigBlock) return
-  placing = true
-  lightTheWay().catch((err) => console.log('[body] torch failed:', err.message)).finally(() => { placing = false })
+  if (steve.hands || !steve.errand || steve.errand.how !== 'cave' || steve.fighting || steve.bot.targetDigBlock) return
+  steve.hands = 'torch'
+  lightTheWay().catch((err) => console.log('[body] torch failed:', err.message)).finally(() => { steve.hands = null })
 })
 
 // Dark where he stands: no daylight getting in, and no torch or lava close enough to light it up.
 function inTheDark () {
-  const head = steve.bot.blockAt(steve.bot.entity.position.floored().offset(0, 1, 0))
-  return Boolean(head) && head.skyLight < DARK && head.light < DARK
+  const head = steve.bot.entity.position.floored().offset(0, 1, 0)
+  return !openToSky(head) && lightAt(head) < DARK
+}
+
+// The light at `pos` from the blocks around it that give light (torches, lava, glowstone, ...):
+// each one's light, less one for every block between, as in the game (walls in the way aren't
+// counted). Worked out here because the light the server sends him isn't kept up to date: next
+// to a torch he'd put up half a minute before, it said pitch dark.
+function lightAt (pos) {
+  const glows = steve.bot.registry.blocksArray.filter((b) => b.emitLight > 0)
+  if (!glows.length) return 0
+  const emits = new Map(glows.map((b) => [b.name, b.emitLight]))
+  let light = 0
+  for (const p of steve.bot.findBlocks({ matching: glows.map((b) => b.id), point: pos, maxDistance: 15, count: 64 })) {
+    const steps = Math.abs(p.x - pos.x) + Math.abs(p.y - pos.y) + Math.abs(p.z - pos.z)
+    light = Math.max(light, (emits.get(steve.bot.blockAt(p)?.name) || 0) - steps)
+  }
+  return light
 }
 
 // The way he's facing, to the nearest compass point, and the side to his left: facing north
@@ -98,4 +113,4 @@ function noteTorch (at, when = Date.now()) {
   lastTorch = { at: at.offset(0.5, 0.5, 0.5), when }
 }
 
-module.exports = { inTheDark, installTorches, justLit, noteTorch, leftOf, leftWallSpot }
+module.exports = { inTheDark, installTorches, justLit, leftOf, leftWallSpot, lightAt, noteTorch }
