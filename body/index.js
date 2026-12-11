@@ -25,9 +25,12 @@ const { installDoors } = require('./doors')
 const { finishErrand } = require('./errands/index')
 const { installTorches } = require('./errands/torches')
 const { emit, serve } = require('./link')
+const { loadMarks } = require('./marks')
 const { installMoving } = require('./moving')
 const { forgetWeather, installRelay } = require('./relay')
 const { installSurvival } = require('./survival')
+
+loadMarks()
 
 const cfg = {
   host: process.env.MC_HOST || 'localhost',

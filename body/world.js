@@ -5,10 +5,10 @@ const steve = require('./steve')
 
 const AIRY = new Set(['air', 'cave_air', 'water'])
 // A block players could actually see: open to air or water on some side (no x-ray ore hints).
-function exposed (pos) {
+function exposed (pos, dug = null) { // dug: holes he made himself don't count
   return [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]].some(([dx, dy, dz]) => {
     const b = steve.bot.blockAt(pos.offset(dx, dy, dz))
-    return b && AIRY.has(b.name)
+    return b && AIRY.has(b.name) && !dug?.has(b.position.toString())
   })
 }
 

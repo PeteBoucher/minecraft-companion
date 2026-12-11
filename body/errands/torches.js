@@ -4,12 +4,17 @@
 
 const { Vec3 } = require('vec3')
 const steve = require('../steve')
+const { markTorch } = require('../marks')
 const { every } = require('../util')
 const { blockIds, have } = require('../world')
 
 const DARK = 8 // light below this (from the sky or from torches) is dark enough to light
 const SPACING = 7 // he lights it only if no torch is this close already
 const WALL_REACH = 3 // how far to his left he looks for a wall
+// Torches go into plain stone only: never into ore (he'd dig it out from under the torch, and it
+// hides the ore), dirt or gravel.
+const STONE = new Set(['stone', 'deepslate', 'granite', 'diorite', 'andesite', 'tuff', 'calcite',
+  'dripstone_block', 'sandstone', 'red_sandstone', 'smooth_basalt', 'blackstone', 'basalt'])
 let placing = false
 let trail = null // where he was when his heading was last worked out
 let heading = 0 // the way he's going (a yaw), from how he moves, not where he looks: digging
@@ -47,16 +52,19 @@ function leftOf (yaw) {
 }
 
 // Where a torch goes on the wall to his left: the first solid block to his left, up to WALL_REACH
-// away (in a wide tunnel he walks down the middle), at head height if there's wall there, else at
-// his feet. Null if there's no wall on his left within reach.
+// away (in a wide tunnel he walks down the middle), at head height or else just above it, and only
+// if that block is stone. Null if there's no stone wall on his left there.
 function leftWallSpot (feet, yaw) {
   const [lx, lz] = leftOf(yaw)
-  for (const dy of [1, 0]) {
+  for (const dy of [1, 2]) {
     for (let k = 1; k <= WALL_REACH; k++) {
       const cell = steve.bot.blockAt(feet.offset(lx * (k - 1), dy, lz * (k - 1)))
       if (!cell || cell.boundingBox !== 'empty' || cell.name === 'water') break // no room for a torch here
       const wall = steve.bot.blockAt(feet.offset(lx * k, dy, lz * k))
-      if (wall && wall.boundingBox === 'block') return { wall, face: new Vec3(-lx || 0, 0, -lz || 0) }
+      if (wall && wall.boundingBox === 'block') {
+        if (STONE.has(wall.name)) return { wall, face: new Vec3(-lx || 0, 0, -lz || 0) }
+        break // the wall is here, but it's ore or dirt: not this height
+      }
     }
   }
   return null
@@ -70,7 +78,9 @@ async function lightTheWay () {
   if (!spot) return // open cave floor, no wall on his left: on to where there is one
   await steve.bot.equip(steve.bot.inventory.items().find((i) => i.name === 'torch'), 'hand')
   await steve.bot.placeBlock(spot.wall, spot.face)
-  console.log(`[body] torch on the left wall at ${spot.wall.position.plus(spot.face)}`)
+  const at = spot.wall.position.plus(spot.face)
+  markTorch(at) // his own: it doesn't keep him off the ore beside it
+  console.log(`[body] torch on the left wall at ${at}`)
 }
 
 module.exports = { inTheDark, installTorches, leftOf, leftWallSpot }

@@ -4,6 +4,7 @@ const { Vec3 } = require('vec3')
 const { fakeWorld } = require('./fake-world')
 const { leftOf, leftWallSpot } = require('../errands/torches')
 const { diggable } = require('../errands/blocks')
+const { markDug, marks } = require('../marks')
 
 const NORTH = 0
 const EAST = -Math.PI / 2
@@ -32,6 +33,15 @@ test('in a wide tunnel the torch goes on the left wall a few blocks away', () =>
   assert.equal(leftWallSpot(new Vec3(0, 20, 5), NORTH), null, '4 away: out of reach')
 })
 
+test('never into ore, and never down by his feet: head height or just above, in stone', () => {
+  const w = fakeWorld()
+  w.set(-1, 21, 0, 'coal_ore').set(-1, 22, 0, 'stone').set(-1, 20, 0, 'stone')
+  const spot = leftWallSpot(new Vec3(0, 20, 0), NORTH)
+  assert.equal(spot.wall.position.toString(), new Vec3(-1, 22, 0).toString(), 'above the ore')
+  w.set(-1, 22, 0, 'gravel')
+  assert.equal(leftWallSpot(new Vec3(0, 20, 0), NORTH), null, 'not at his feet, not in gravel')
+})
+
 test('no wall on his left: no torch (never the right-hand wall)', () => {
   const w = fakeWorld()
   w.set(1, 21, 0, 'stone').set(1, 20, 0, 'stone') // wall only on the right going north
@@ -50,4 +60,16 @@ test('cave ore: any he could see, but not too far below where he set off', () =>
   assert.equal(diggable(new Vec3(0, 60, 0), e), true, 'on a cave wall, 10 below')
   assert.equal(diggable(new Vec3(0, 40, 0), e), false, '30 below: too deep')
   assert.equal(diggable(new Vec3(5, 60, 5), e), false, 'buried: no x-ray')
+})
+
+test('cave ore uncovered by ore he dug himself is left: no following a vein into the ground', () => {
+  const w = fakeWorld()
+  w.set(0, 60, 0, 'coal_ore')
+  for (const [dx, dy, dz] of [[1, 0, 0], [-1, 0, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]) w.set(dx, 60 + dy, dz, 'stone')
+  // the block above was coal he dug (on this errand or an earlier one): air now, but his own hole
+  const e = { how: 'cave', startY: 70, dug: new Set() }
+  markDug(new Vec3(0, 61, 0))
+  assert.equal(diggable(new Vec3(0, 60, 0), e), false)
+  marks.dug.clear()
+  assert.equal(diggable(new Vec3(0, 60, 0), e), true, 'the same air, open before he came: fine')
 })

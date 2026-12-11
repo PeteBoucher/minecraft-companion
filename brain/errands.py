@@ -47,7 +47,7 @@ WHY = {
     "full": "his pockets are full (a player can ask for their stuff back to make room)",
     "died": "he was knocked out (he keeps his things)",
     "error": "something went wrong",
-    "night": "night fell while he was out in the open, so he came home before the monsters came out",
+    "night": "night fell, so he came home before the monsters came out (sent out at night, he would have carried on)",
     "dark": "he ran out of torches in a dark cave, so he came back out (he lights the way as he goes)",
 }
 NONE_LEFT = {  # what "none left" means for each way of gathering, so players know where to take him
@@ -56,7 +56,8 @@ NONE_LEFT = {  # what "none left" means for each way of gathering, so players kn
              "sky, never from caves, pits or under the ground): take him somewhere with a bare cliff"),
     "tree": "there are no more trees he can fell within about 48 blocks (he leaves giant trees he can't reach the top of)",
     "cave": ("there's no ore he can see and walk to within about 48 blocks (he only takes ore showing in a cave, ravine "
-             "or cliff, at most 24 blocks below where he set off, and never digs tunnels to it): take him near a cave"),
+             "or cliff, at most 24 blocks below where he set off, and never digs tunnels to it). He can't go looking "
+             "for a cave by himself: if they want ore, they can take him to one and ask again"),
 }
 
 

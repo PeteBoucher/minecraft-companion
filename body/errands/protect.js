@@ -1,6 +1,7 @@
 // What an errand may break: natural blocks only, never near anything built or in a protected area.
 
 const steve = require('../steve')
+const { marks } = require('../marks')
 
 // Natural ground and plants: the only blocks an errand may break, besides its own targets (which
 // must also pass mayBreak). Never ores unless asked for, logs (they could be a house wall) or anything crafted.
@@ -24,6 +25,7 @@ function refreshProtection () {
   const ids = steve.bot.registry.blocksArray.filter((b) => BUILT.test(b.name)).map((b) => b.id)
   const set = new Set()
   for (const p of steve.bot.findBlocks({ matching: ids, maxDistance: PROTECT_SCAN, count: 4000 })) {
+    if (marks.torches.has(p.toString())) continue // a torch he put up himself
     for (let dx = -PROTECT_GAP; dx <= PROTECT_GAP; dx++) {
       for (let dy = -PROTECT_GAP; dy <= PROTECT_GAP; dy++) {
         for (let dz = -PROTECT_GAP; dz <= PROTECT_GAP; dz++) set.add(`${p.x + dx},${p.y + dy},${p.z + dz}`)

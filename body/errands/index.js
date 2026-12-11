@@ -2,16 +2,17 @@
 
 const steve = require('../steve')
 const { become, doneWorking, waitOutFight } = require('../activity')
-const { holdToolFor, nextTarget } = require('./blocks')
+const { holdToolFor, nextTarget, whyNone } = require('./blocks')
 const { collectAround, dropsNear, pickUpDrops, unreachableDrops } = require('./pickup')
 const { keepProtectionFresh, mayBreak, protectZones } = require('./protect')
 const { inTheDark } = require('./torches')
 const { fellTree, nextTree } = require('./trees')
 const { emit } = require('../link')
+const { markDug } = require('../marks')
 const { walkWithinReach } = require('../moving')
 const { isDay } = require('../relay')
 const { RETREAT_HP } = require('../survival')
-const { have, openToSky, roomFor } = require('../world')
+const { have, roomFor } = require('../world')
 
 // Everything this errand counts: one item, or several (any kind of log).
 function haveAll (e) {
@@ -52,9 +53,9 @@ async function runErrand (e) {
     if (dropsNear(10)) await collectAround(steve.bot.entity.position, 10) // anything left lying about
     if (steve.bot.health <= RETREAT_HP) return finishErrand('hurt')
     if (!e.items.some(roomFor)) return finishErrand('full')
-    // Sent out in daylight, he comes home when night falls if he's out in the open. (Sent at night,
-    // or down in a cave, he carries on: it's dark down there anyway.)
-    if (e.byDay && !isDay() && openToSky(steve.bot.entity.position.floored().offset(0, 1, 0))) return finishErrand('night')
+    // Sent out in daylight, he comes home when night falls, wherever he is (in a cave too: he
+    // tells players no caves at night). Sent at night, he knows and carries on.
+    if (e.byDay && !isDay()) return finishErrand('night')
     if (e.how === 'cave' && inTheDark() && !have('torch')) return finishErrand('dark')
     keepProtectionFresh()
     if (e.how === 'tree') {
@@ -66,7 +67,10 @@ async function runErrand (e) {
       continue
     }
     const pos = nextTarget(e, skip)
-    if (!pos) return finishErrand('none_left')
+    if (!pos) {
+      console.log(`[body] no ${e.item} to dig: ${whyNone(e)}`)
+      return finishErrand('none_left')
+    }
     const block = steve.bot.blockAt(pos)
     const tool = steve.bot.pathfinder.bestHarvestTool(block)
     if (!block.canHarvest(tool ? tool.type : null)) return finishErrand('need_tool', { block: block.name })
@@ -78,6 +82,7 @@ async function runErrand (e) {
       await holdToolFor(now)
       await steve.bot.dig(now, true)
       e.dug.add(pos.toString())
+      if (e.how === 'cave') markDug(pos)
       await pickUpDrops(pos)
     } catch (err) {
       if (steve.fighting) continue // a mob interrupted him: try the same block again afterwards
