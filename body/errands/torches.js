@@ -4,7 +4,7 @@
 
 const { Vec3 } = require('vec3')
 const steve = require('../steve')
-const { markTorch } = require('../marks')
+const { marks, markTorch } = require('../marks')
 const { every } = require('../util')
 const { blockIds, have } = require('../world')
 
@@ -70,10 +70,20 @@ function leftWallSpot (feet, yaw) {
   return null
 }
 
+// One of his own torches this close, by his own record: the world he sees can lag a moment
+// behind (he once put up two torches a block apart, using up his last ones).
+function ownTorchNear (at) {
+  for (const key of marks.torches) {
+    const [x, y, z] = key.slice(1, -1).split(', ').map(Number)
+    if (at.distanceTo(new Vec3(x + 0.5, y + 0.5, z + 0.5)) <= SPACING) return true
+  }
+  return false
+}
+
 async function lightTheWay () {
   if (!inTheDark() || !have('torch')) return
   const lit = steve.bot.findBlocks({ matching: blockIds(['torch', 'wall_torch']), maxDistance: SPACING, count: 1 })
-  if (lit.length) return
+  if (lit.length || ownTorchNear(steve.bot.entity.position)) return
   const spot = leftWallSpot(steve.bot.entity.position.floored(), heading)
   if (!spot) return // open cave floor, no wall on his left: on to where there is one
   await steve.bot.equip(steve.bot.inventory.items().find((i) => i.name === 'torch'), 'hand')
@@ -83,4 +93,4 @@ async function lightTheWay () {
   console.log(`[body] torch on the left wall at ${at}`)
 }
 
-module.exports = { inTheDark, installTorches, leftOf, leftWallSpot }
+module.exports = { inTheDark, installTorches, leftOf, leftWallSpot, ownTorchNear }

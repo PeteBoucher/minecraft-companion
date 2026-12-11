@@ -79,7 +79,7 @@ async def run() -> None:
     toolbox = Toolbox(link, game, knowledge, call=roster.call, quests=quests, adventures=adventures, bag=Bag(),
                       recipes=Recipes.load(), wiki=Wiki(), errands=errands)
     errands.connect(come_to=lambda player: toolbox.run("come_to", {"player": player}, player),
-                    give_back=toolbox.give_back)
+                    give_back=toolbox.give_back, keep=toolbox.keep)
     buddy = Buddy(quests, link, game, toolbox.following, call=roster.call, give_back=toolbox.give_back,
                   adventures=adventures)
     history = History()

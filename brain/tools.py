@@ -427,6 +427,10 @@ class Toolbox:
                                   f"{started['message']}")
         return result
 
+    def keep(self, items: list[str]) -> None:
+        """Steve keeps these as his own (torches or a tool dropped for an errand that waited for them)."""
+        self._bag.keep(items)
+
     def _keep(self, new: list[str], who: str) -> dict:
         self._bag.keep(new)
         message = (f"{who} just gave you (Steve) a present: {', '.join(_item(i) for i in new)}. It belongs to you now "

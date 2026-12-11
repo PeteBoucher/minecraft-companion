@@ -2,9 +2,9 @@ const { test } = require('node:test')
 const assert = require('node:assert/strict')
 const { Vec3 } = require('vec3')
 const { fakeWorld } = require('./fake-world')
-const { leftOf, leftWallSpot } = require('../errands/torches')
+const { leftOf, leftWallSpot, ownTorchNear } = require('../errands/torches')
 const { diggable } = require('../errands/blocks')
-const { markDug, marks } = require('../marks')
+const { markDug, markTorch, marks } = require('../marks')
 
 const NORTH = 0
 const EAST = -Math.PI / 2
@@ -72,4 +72,11 @@ test('cave ore uncovered by ore he dug himself is left: no following a vein into
   assert.equal(diggable(new Vec3(0, 60, 0), e), false)
   marks.dug.clear()
   assert.equal(diggable(new Vec3(0, 60, 0), e), true, 'the same air, open before he came: fine')
+})
+
+test('his own torches count for spacing even before the world shows them', () => {
+  markTorch(new Vec3(10, 20, 10))
+  assert.equal(ownTorchNear(new Vec3(14, 20, 10)), true)
+  assert.equal(ownTorchNear(new Vec3(20, 20, 10)), false)
+  marks.torches.clear()
 })

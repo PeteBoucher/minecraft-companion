@@ -267,9 +267,10 @@ class Errands:
         self._come_to: Callable[[str], Awaitable[dict]] | None = None
         self._give_back: Callable[..., Awaitable[dict]] | None = None
 
-    def connect(self, come_to: Callable[[str], Awaitable[dict]], give_back: Callable[..., Awaitable[dict]]) -> None:
-        """Steve's own moves and hand-overs live in the Toolbox, which also starts errands."""
-        self._come_to, self._give_back = come_to, give_back
+    def connect(self, come_to: Callable[[str], Awaitable[dict]], give_back: Callable[..., Awaitable[dict]],
+                keep: Callable[[list[str]], None] = lambda items: None) -> None:
+        """Steve's own moves, hand-overs and what he keeps live in the Toolbox, which also starts errands."""
+        self._come_to, self._give_back, self._keep = come_to, give_back, keep
 
     @property
     def busy(self) -> bool:
@@ -499,13 +500,34 @@ class Errands:
                                        "end there, and Steve never digs near it"}
 
     async def tick(self) -> list[Event]:
-        """Too long out: he stops and comes back with what he has. Free: he starts the next errand."""
+        """Too long out: he stops and comes back with what he has. Free: he goes back to an errand
+        that was waiting for torches or a tool once he has them, else starts the next errand."""
         e = self.current
         if e and not e.timed_out and self._clock() - e.started > ERRAND_MAX_S:
             e.timed_out = True
             log.info("errand took too long; stopping")
             await self._body.request("stop_work")
+        if (resumed := await self._resume_when_ready()) is not None:
+            return [resumed]
         return await self._next()
+
+    async def _resume_when_ready(self) -> Event | None:
+        """Dropped at his feet rather than handed over with a word, torches or a tool never reach
+        got_tool: so while an errand waits for them, he checks what he carries."""
+        if self.busy or self._needs_tool is None or self._clock() - self._needs_tool[1] > WAIT_FOR_TOOL_S:
+            return None
+        r = self._needs_tool[0]
+        what = self._book.find(r.item)
+        if what is None or (what.how == "cave" and await self._torches() < TORCHES_FOR_A_CAVE) \
+                or not await self._has_tool(what):
+            return None
+        items = await self._game.bot_items()
+        self._keep(sorted({s.item for s in items if s.item == "torch" or (what.tool and what.can_use(s.item))}))
+        result = await self.got_tool()
+        if result is None:
+            return None
+        return Event(r.player, "errand", f"Steve picked up what he was waiting for, so he's off again: "
+                                         f"{result['message']}. Tell them in one short sentence.")
 
     async def _next(self) -> list[Event]:
         """The next errand in the queue, if he's free and it isn't paused. One that can't start
@@ -575,6 +597,11 @@ class Errands:
             why = WHY.get(reason, "")
         if reason == "need_tool":
             why = f"{event.get('block', 'that').replace('_', ' ')} needs {e.what.tool_name() if e.what.tool else 'a better tool'}"
+        if reason in ("dark", "need_tool") and got < e.count:  # given what he lacks, he goes back for the rest
+            self._needs_tool = (Request(e.player, e.what.item, e.count - got, e.deliver), self._clock())
+            lacks = "some torches" if reason == "dark" else (e.what.tool_name() if e.what.tool else "a better tool")
+            why += (f". Given {lacks} to keep (handed over or dropped at his feet), he goes back for the other "
+                    f"{e.count - got} by himself")
         summary = (f"gathered all {got} {e.what.name}" if reason == "done"
                    else f"found none because {why}" if got == 0 and reason == "none_left"
                    else f"stopped after {got} of {e.count} {e.what.name} because {why}")
