@@ -84,7 +84,8 @@ The brain needs RCON (`RCON_PASSWORD` in `.env`). On every spawn it clears the i
 ## Test
 
 ```sh
-uv run pytest
+uv run pytest               # the brain
+(cd body && npm test)       # the body: tree and digging rules, on a small fake world
 ```
 
 ## Steve's skin

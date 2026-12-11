@@ -105,7 +105,14 @@ minecraft-agent/
     quests.py       challenge templates, progress, rewards (SQLite)
     knowledge/      resource/item hint tables (YAML)
     persona.md
-  body/             Node: mineflayer + pathfinder, socket server
+  body/             Node: mineflayer + pathfinder, socket server; one module per concern
+    index.js        connects to the server and wires up the modules
+    commands.js     the link protocol: what the brain can ask, as a command table
+    steve.js        shared state: the bot, the fight, the errand
+    activity.js     what he's doing (idle, following, showing, working); steers the pathfinder
+    buddy.js, doors.js, moving.js, survival.js, weapons.js, gestures.js, relay.js, archaeology.js, scout.js, world.js
+    errands/        gathering (blocks, trees, protect, pickup), the storage chest, crafting
+    test/           node:test on a small fake world (`cd body && npm test`)
   tests/            pytest — tools, quest logic, command building (no live server needed)
   .env.example
 ```
@@ -222,6 +229,8 @@ Listed in `knowledge/conventions.yaml` so more can be added. Each is done in cod
 3. Errand queue, the shared daily limits, asking for missing tools, crafting at a nearby workstation.
 4. Caves and exposed ore with torches on the left; giving-up rules; filling creeper craters.
 5. Building: wall, then bridge; confirm; undo. Then the tree-topping tower for giant trees.
+
+Before step 4 the body was split out of one 1,400-line file into modules, with tests for the tree and digging rules and one explicit activity in place of the following/showing variables. New errand kinds (ores, torches) go in `body/errands/`; anything that steers him goes through `activity.js`.
 
 ## Open questions
 

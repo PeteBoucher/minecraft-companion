@@ -1,0 +1,45 @@
+// Picking up what he breaks.
+
+const { goals } = require('mineflayer-pathfinder')
+const steve = require('../steve')
+const { waitOutFight } = require('../activity')
+const { sleep, withTimeout } = require('../util')
+
+// Walk over every dropped item near `pos` to pick it up. A fight in between doesn't make him
+// give up on them (it did: a zombie left a whole tree's logs lying on the ground).
+const unreachableDrops = new Set() // item entity ids he couldn't get to; cleared for each errand
+async function collectAround (pos, radius) {
+  await sleep(500)
+  const tried = unreachableDrops
+  for (let i = 0; i < 16; i++) {
+    await waitOutFight()
+    const drop = Object.values(steve.bot.entities).find((en) => en.name === 'item' && !tried.has(en.id) &&
+      en.position.distanceTo(pos) < radius && en.position.distanceTo(steve.bot.entity.position) > 1)
+    if (!drop) return
+    try {
+      await withTimeout(steve.bot.pathfinder.goto(new goals.GoalNear(drop.position.x, drop.position.y, drop.position.z, 1)), 5000)
+    } catch (err) {
+      if (!steve.fighting) tried.add(drop.id) // out of reach: try the others
+    }
+  }
+}
+
+function dropsNear (radius) {
+  return Object.values(steve.bot.entities).some((en) => en.name === 'item' && !unreachableDrops.has(en.id) &&
+    en.position.distanceTo(steve.bot.entity.position) < radius)
+}
+
+async function pickUpDrops (pos) {
+  await sleep(300) // the drop appears a moment after the block breaks
+  const centre = pos.offset(0.5, 0.5, 0.5)
+  const drops = Object.values(steve.bot.entities).filter((en) => en.name === 'item' && en.position.distanceTo(centre) < 4)
+  for (const drop of drops) {
+    if (!steve.bot.entities[drop.id]) continue // already picked up on the way to another
+    const at = drop.position
+    try {
+      await withTimeout(steve.bot.pathfinder.goto(new goals.GoalNear(at.x, at.y, at.z, 1)), 5000)
+    } catch (err) { /* it fell somewhere he can't get to: leave it */ }
+  }
+}
+
+module.exports = { collectAround, dropsNear, pickUpDrops, unreachableDrops }
