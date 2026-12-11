@@ -227,9 +227,10 @@ Listed in `knowledge/conventions.yaml` so more can be added. Each is done in cod
 1. Body: digging on and off, collect, deposit, hand over. Storage chest command.
 2. Errands for surface resources and trees, with the tree-top and sapling convention; delivery to the player and to the chest.
 3. Errand queue, the shared daily limits, asking for missing tools, crafting at a nearby workstation.
-Before step 4 the body was split out of one 1,400-line file into modules, with tests for the tree and digging rules and one explicit activity in place of the following/showing variables. New errand kinds (ores, torches) go in `body/errands/`; anything that steers him goes through `activity.js`.
 4. Caves and exposed ore with torches on the left; giving-up rules; filling creeper craters.
 5. Building: wall, then bridge; confirm; undo. Then the tree-topping tower for giant trees.
+
+Before step 4 the body was split out of one 1,400-line file into modules, with tests for the tree and digging rules and one explicit activity in place of the following/showing variables. New errand kinds (ores, torches) go in `body/errands/`; anything that steers him goes through `activity.js`.
 
 ## Open questions
 

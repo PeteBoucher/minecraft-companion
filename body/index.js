@@ -3,12 +3,14 @@
 //
 // This file connects Steve to the server and wires up the parts of his body:
 //   link.js         the link to the brain        commands.js    what the brain can ask (the protocol)
-//   steve.js        his shared state             relay.js       chat, deaths, weather, dusk
+//   steve.js        his shared state             activity.js    what he's doing; where he heads
+//   relay.js        chat, deaths, weather, dusk  players.js     finding the players he's with
 //   moving.js       walking, getting stuck       doors.js       doors and gates
 //   buddy.js        following, guarding, fights  survival.js    swimming, backing off when hurt
 //   weapons.js      his best weapon in hand      gestures.js    body language
 //   archaeology.js  suspicious sand and gravel   scout.js       finding things for the brain
-//   world.js        block and inventory checks   errands/       gathering, chests, crafting
+//   world.js        block and inventory checks   util.js        timeouts, sleeping, throttling
+//   errands/        gathering, chests, crafting
 
 const fs = require('fs')
 const path = require('path')
@@ -58,9 +60,9 @@ function startBot () {
 
   steve.bot.loadPlugin(pathfinder)
 
-  let movementsReady = false
+  let installed = false // the first spawn wires everything up; later ones are respawns
   steve.bot.on('spawn', () => {
-    if (movementsReady) {
+    if (installed) {
       // Back from dying: the old fight is over and the follow goal points at stale entities.
       steve.fighting = null
       steve.retreating = false
@@ -69,7 +71,7 @@ function startBot () {
       emit({ type: 'spawn', username: steve.bot.username, respawn: true })
       return
     }
-    movementsReady = true
+    installed = true
     installDoors()
     installMoving()
     installBuddy()

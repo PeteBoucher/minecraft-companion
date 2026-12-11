@@ -1,16 +1,14 @@
 // Errands: gathering on his own until he has enough, then reporting back.
 
-const { goals } = require('mineflayer-pathfinder')
 const steve = require('../steve')
-const { become, doneWorking } = require('../activity')
-const { waitOutFight } = require('../buddy')
+const { become, doneWorking, waitOutFight } = require('../activity')
 const { holdToolFor, nextTarget } = require('./blocks')
 const { collectAround, dropsNear, pickUpDrops, unreachableDrops } = require('./pickup')
 const { keepProtectionFresh, mayBreak, protectZones } = require('./protect')
 const { fellTree, nextTree } = require('./trees')
 const { emit } = require('../link')
+const { walkWithinReach } = require('../moving')
 const { RETREAT_HP } = require('../survival')
-const { withTimeout } = require('../util')
 const { have, roomFor } = require('../world')
 
 // Everything this errand counts: one item, or several (any kind of log).
@@ -67,7 +65,7 @@ async function runErrand (e) {
     const tool = steve.bot.pathfinder.bestHarvestTool(block)
     if (!block.canHarvest(tool ? tool.type : null)) return finishErrand('need_tool', { block: block.name })
     try {
-      await withTimeout(steve.bot.pathfinder.goto(new goals.GoalLookAtBlock(pos, steve.bot.world, { reach: 4 })), 30000)
+      await walkWithinReach(pos)
       if (e.stop) continue
       const now = steve.bot.blockAt(pos)
       if (!now || !e.targets.has(now.name) || !mayBreak(now)) { skip.add(pos.toString()); continue }
@@ -94,11 +92,16 @@ function finishErrand (reason, extra = {}) {
   emit({ type: 'errand_done', reason, item: e.item, got, want: e.want, ...trees, ...extra })
 }
 
+// Tell the errand to stop; it reports and ends at its next step.
+function callOffErrand () {
+  if (steve.errand && !steve.errand.stop) steve.errand.stop = 'stopped'
+}
+
 function stopErrand () {
   if (!steve.errand) return { ok: true, message: 'not on an errand' }
-  steve.errand.stop = 'stopped'
+  callOffErrand()
   steve.bot.pathfinder.setGoal(null) // the walk he's on fails at once, and the errand ends
   return { ok: true, message: `stopped gathering ${steve.errand.item.replace(/_/g, ' ')}` }
 }
 
-module.exports = { finishErrand, startErrand, stopErrand }
+module.exports = { callOffErrand, finishErrand, startErrand, stopErrand }

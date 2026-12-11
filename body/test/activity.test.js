@@ -14,8 +14,9 @@ function fakeBot () {
     entity: { position: new Vec3(0, 65, 0) },
     players: { Alex: { username: 'Alex', entity: alex } },
     entities: {},
-    pathfinder: { setGoal: (g) => goals.push(g), isMoving: () => false }
+    pathfinder: { setGoal: (g) => goals.push(g), isMoving: () => true }
   }
+  return alex
 }
 const lastGoal = () => goals[goals.length - 1]
 const goalName = () => lastGoal() && lastGoal().constructor.name
@@ -88,4 +89,42 @@ test('an unknown player is an error, and changes nothing', () => {
   act({ cmd: 'follow', username: 'Alex' })
   assert.equal(act({ cmd: 'follow', username: 'Nobody' }).ok, false)
   assert.equal(activity.withWhom(), 'Alex')
+})
+
+test('a fight ends: back to what he was doing', () => {
+  act({ cmd: 'follow', username: 'Alex' })
+  steve.fighting = { id: 1 }
+  activity.endFight()
+  assert.equal(steve.fighting, null)
+  assert.equal(goalName(), 'GoalFollow')
+})
+
+test('showing ends when the player gets there, or after waiting long enough', () => {
+  act({ cmd: 'show', username: 'Alex', x: 20, y: 64, z: 5 })
+  activity.watchShowing(Date.now())
+  assert.equal(activity.doing('showing'), true, 'still waiting for Alex')
+  steve.bot.players.Alex.entity.position = new Vec3(21, 64, 5)
+  activity.watchShowing(Date.now())
+  assert.equal(activity.doing('following'), true, 'Alex came over')
+  act({ cmd: 'show', username: 'Alex', x: 40, y: 64, z: 5 })
+  activity.watchShowing(Date.now() + 46000)
+  assert.equal(activity.doing('following'), true, 'gave up waiting')
+})
+
+test('when he cannot get somewhere, who deals with it', () => {
+  act({ cmd: 'show', username: 'Alex', x: 20, y: 64, z: 5 })
+  assert.equal(activity.lostTheWay(), true, 'showing: give up on the spot and follow')
+  assert.equal(activity.doing('following'), true)
+  assert.equal(activity.lostTheWay(), false, 'following: the brain hears about it')
+  steve.errand = { item: 'dirt', stop: null }
+  activity.become('working')
+  assert.equal(activity.lostTheWay(), true, 'on an errand: he tries another block')
+})
+
+test('every() runs at most once per interval', () => {
+  const { every } = require('../util')
+  let n = 0
+  const tick = every(60000, () => n++)
+  tick(); tick(); tick()
+  assert.equal(n, 1)
 })

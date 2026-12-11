@@ -64,4 +64,9 @@ function roomFor (item) {
   return steve.bot.inventory.emptySlotCount() > 0 || steve.bot.inventory.items().some((i) => i.name === item && i.count < stackSize)
 }
 
-module.exports = { CONTAINERS, exposed, have, inTree, openToSky, roomFor, wet }
+// The ids of these block names (for findBlocks), skipping any this version doesn't have.
+function blockIds (names) {
+  return [...names].map((n) => steve.bot.registry.blocksByName[n]).filter(Boolean).map((b) => b.id)
+}
+
+module.exports = { blockIds, CONTAINERS, exposed, have, inTree, openToSky, roomFor, wet }

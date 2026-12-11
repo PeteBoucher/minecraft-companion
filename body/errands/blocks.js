@@ -2,7 +2,7 @@
 
 const steve = require('../steve')
 const { mayBreak } = require('./protect')
-const { openToSky, wet } = require('../world')
+const { blockIds, openToSky, wet } = require('../world')
 
 const ERRAND_RADIUS = 48 // how far from where he is Steve looks for the next block
 
@@ -29,7 +29,7 @@ function diggable (pos, e) {
 function nextTarget (e, skip) {
   // Checked during the search, not after it: the nearest few hundred dirt blocks are mostly
   // buried, and filtering those afterwards left nothing ("none left" in a field of grass).
-  const ids = [...e.targets].map((n) => steve.bot.registry.blocksByName[n]).filter(Boolean).map((b) => b.id)
+  const ids = blockIds(e.targets)
   const ok = steve.bot.findBlocks({
     matching: ids, // block types first (quick: whole sections without any are skipped)...
     useExtraInfo: (block) => !skip.has(block.position.toString()) && diggable(block.position, e) && mayBreak(block),

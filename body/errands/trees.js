@@ -3,13 +3,13 @@
 const { Vec3 } = require('vec3')
 const { goals } = require('mineflayer-pathfinder')
 const steve = require('../steve')
-const { waitOutFight } = require('../buddy')
+const { waitOutFight } = require('../activity')
 const { ERRAND_RADIUS, holdToolFor } = require('./blocks')
 const { collectAround } = require('./pickup')
 const { mayBreak } = require('./protect')
 const { RETREAT_HP } = require('../survival')
 const { withTimeout } = require('../util')
-const { have, inTree, roomFor } = require('../world')
+const { blockIds, have, inTree, roomFor } = require('../world')
 
 // Our rule: never leave a floating tree top. So Steve only takes on a tree he can finish from the
 // ground (he never climbs or builds pillars), chops it from the top down (if he has to stop, what's
@@ -25,7 +25,7 @@ const NEAR = [-1, 0, 1].flatMap((dx) => [-1, 0, 1].flatMap((dy) => [-1, 0, 1].ma
 // All the logs of the tree this log belongs to (same wood, touching, branches too), or a reason not to.
 // A tree turned down still lists the logs found, so the whole of it can be skipped at once.
 const TREE_SKIP_MAX = 400 // logs followed to skip a giant in one go
-function treeOf (start, e) {
+function treeOf (start) {
   const first = steve.bot.blockAt(start)
   if (!first) return { why: 'not a tree', logs: [] }
   const wood = first.name
@@ -87,7 +87,7 @@ function standFor (log, inLogs) {
 // (every log of them), and the search goes on past them: one giant mustn't hide the forest.
 const TREE_SEARCH_ROUNDS = 20
 function nextTree (e, skip) {
-  const ids = [...e.targets].map((n) => steve.bot.registry.blocksByName[n]).filter(Boolean).map((b) => b.id)
+  const ids = blockIds(e.targets)
   for (let round = 0; round < TREE_SEARCH_ROUNDS; round++) {
     const candidates = steve.bot.findBlocks({
       matching: ids,
@@ -98,7 +98,7 @@ function nextTree (e, skip) {
     if (!candidates.length) return null
     for (const pos of candidates) {
       if (skip.has(pos.toString())) continue // part of a tree already turned down this round
-      const tree = treeOf(pos, e)
+      const tree = treeOf(pos)
       if (tree.stands) return tree
       console.log(`[body] leaving the tree at ${pos}: ${tree.why} (${tree.logs.length} logs)`)
       skip.add(pos.toString())

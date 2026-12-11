@@ -4,7 +4,6 @@ const steve = require('./steve')
 const { emit } = require('./link')
 const { faceSpeaker } = require('./players')
 
-// Pass on what players say and do, the weather and nightfall.
 function installRelay () {
   steve.bot.on('chat', (username, message) => {
     if (username === steve.bot.username) return
@@ -39,13 +38,16 @@ function relaySystemMessage (msg) {
   }
 }
 
-let lastWeather = null
 // Like Minecraft itself: a thunderstorm needs rain AND a thunder level near full. The thunder level
 // alone drifts up and down on clear days too (that was the cause of false storm warnings).
 function isThundering () {
   return steve.bot.isRaining && steve.bot.thunderState > 0.9
 }
 
+let lastWeather = null
+let wasDay = null
+
+// After a reconnect: the first reading is just how things are, not a change.
 function forgetWeather () {
   lastWeather = null
   wasDay = null
@@ -63,7 +65,6 @@ function relayWeather () {
 // and none when Steve joins at night.
 const DUSK = 12000
 const DAWN = 23000
-let wasDay = null
 function watchForDusk () {
   const t = steve.bot.time.timeOfDay
   const day = t < DUSK || t >= DAWN

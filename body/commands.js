@@ -35,7 +35,7 @@ const { comeTo, follow, guard, nearbyMobs, show, stay } = require('./buddy')
 const { useDoorOnRequest } = require('./doors')
 const { craft } = require('./errands/craft')
 const { deposit } = require('./errands/deposit')
-const { startErrand, stopErrand } = require('./errands/index')
+const { callOffErrand, startErrand, stopErrand } = require('./errands/index')
 const { startGesture } = require('./gestures')
 const { emit } = require('./link')
 const { withPlayer } = require('./players')
@@ -64,7 +64,7 @@ const COMMANDS = {
 const MOVES = new Set(['stay', 'come_to', 'follow', 'show'])
 
 function act (msg) {
-  if (steve.errand && MOVES.has(msg.cmd)) steve.errand.stop = 'stopped'
+  if (MOVES.has(msg.cmd)) callOffErrand()
   const command = COMMANDS[msg.cmd]
   if (!command) return { ok: false, message: `unknown action ${msg.cmd}` }
   return command(msg)

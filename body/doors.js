@@ -68,10 +68,11 @@ function leftAloneNow (key, now) {
   return false
 }
 
+let doorRequest = false // a player asked for this door: it isn't Steve's to close again
+
 // The pathfinder opens fence gates by itself (canOpenDoors) but never shuts them, so animals got
 // out of pens Steve followed someone into. Note each closed gate it opens; openDoorsOnTheWay
 // closes it again once he's through, like his doors. Gates someone else left open stay open.
-let doorRequest = false // a player asked for this door: it isn't Steve's to close again
 function noteGatesWeOpen () {
   if (steve.bot._gateWatch) return // once per bot, not on every respawn
   steve.bot._gateWatch = true
@@ -81,7 +82,7 @@ function noteGatesWeOpen () {
       const key = block.position.toString()
       openedByUs.set(key, block.position)
       lastDoorUse.set(key, Date.now())
-      console.log(`opened ${block.name} at ${key} on the way; will close it behind him`)
+      console.log(`[body] opened ${block.name} at ${key} on the way; will close it behind him`)
     }
     return activate(block, ...rest)
   }
@@ -103,7 +104,7 @@ function openDoorsOnTheWay () {
     if (doorAhead(pos, 6) || !clearOf(pos) || !past || !ready(key)) continue
     if (isOpen(door)) {
       useDoor(door, key, now)
-      if (door.name.endsWith('_fence_gate')) console.log(`closed ${door.name} at ${key} behind him`)
+      if (door.name.endsWith('_fence_gate')) console.log(`[body] closed ${door.name} at ${key} behind him`)
     }
     openedByUs.delete(key)
     return
@@ -127,6 +128,7 @@ const REACH = 4
 function isOpenable (b) {
   return (b.name.endsWith('_door') || b.name.endsWith('_trapdoor') || b.name.endsWith('_fence_gate'))
 }
+
 async function useDoorOnRequest (msg) {
   const open = msg.action === 'open'
   const want = open ? 'open' : 'close'

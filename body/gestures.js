@@ -27,9 +27,10 @@ async function crouch (times, ms) {
   }
 }
 
-// nod: two quick crouches, "got it". wave: two arm swings at the player. point: turn toward a compass direction, swing the arm, then
-// look back at the player. celebrate: a few hops with crouches in between. Never mid-fight, and
-// one at a time; when he's walking, the pathfinder decides where he looks.
+// nod: two quick crouches, "got it". wave: two arm swings at the player. point: turn toward a
+// compass direction, swing the arm, then look back at the player. celebrate: a few hops with
+// crouches in between. Never mid-fight, and one at a time; when he's walking, the pathfinder
+// decides where he looks.
 async function gesture (msg) {
   if (steve.fighting || gesturing) {
     console.log(`[body] skipped ${msg.kind} gesture (${steve.fighting ? 'fighting' : 'busy'})`)

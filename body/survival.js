@@ -1,7 +1,7 @@
 // Staying alive: swimming, and backing off when hurt.
 
 const steve = require('./steve')
-const { resume } = require('./activity')
+const { endFight } = require('./activity')
 const { emit } = require('./link')
 const { weaponTick } = require('./weapons')
 
@@ -35,7 +35,7 @@ function watchHealth () {
   if (!steve.retreating && steve.bot.health <= RETREAT_HP) {
     steve.retreating = true
     console.log(`[body] hurt (${steve.bot.health}), backing off`)
-    if (steve.fighting) { steve.fighting = null; resume() }
+    if (steve.fighting) endFight()
     emit({ type: 'hurt', health: Math.round(steve.bot.health) })
   } else if (steve.retreating && steve.bot.health >= BRAVE_HP) {
     steve.retreating = false

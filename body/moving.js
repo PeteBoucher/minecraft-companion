@@ -1,15 +1,13 @@
 // How Steve walks: the pathfinder's settings, and giving up when a walk fails or he's stuck.
 
-const { Movements } = require('mineflayer-pathfinder')
+const { Movements, goals } = require('mineflayer-pathfinder')
 const steve = require('./steve')
-const { doneShowing, resume, showingWhat } = require('./activity')
+const { endFight, lostTheWay } = require('./activity')
 const { unreachable } = require('./buddy')
 const { woodenDoorIds } = require('./doors')
 const { emit } = require('./link')
+const { withTimeout } = require('./util')
 
-// Steve is a guest in our world: he never breaks or places blocks while walking. On an errand
-// he only breaks the blocks he's gathering (see mayBreak); digging his way to them left
-// gouges and drops all over a hillside.
 function installMoving () {
   steve.bot.pathfinder.setMovements(makeMoves())
   steve.bot.on('physicsTick', watchForStuck)
@@ -18,21 +16,18 @@ function installMoving () {
     if (r.status !== 'noPath' && r.status !== 'timeout') return
     if (steve.fighting) {
       unreachable.set(steve.fighting.id, Date.now()) // a skeleton up on a cliff: leave it, don't teleport away
-      steve.fighting = null
-      resume()
+      endFight()
       return
     }
-    if (showingWhat()) {
-      doneShowing()
-      return
-    }
-    if (!steve.errand) {
-      steve.bot.pathfinder.setGoal(null)
-      emit({ type: 'path_failed', reason: r.status })
-    }
+    if (lostTheWay()) return
+    steve.bot.pathfinder.setGoal(null)
+    emit({ type: 'path_failed', reason: r.status })
   })
 }
 
+// Steve is a guest in our world: he never breaks or places blocks while walking. On an errand
+// he only breaks the blocks he's gathering (see mayBreak); digging his way to them left
+// gouges and drops all over a hillside.
 function makeMoves () {
   const moves = new Movements(steve.bot)
   moves.canDig = false
@@ -61,14 +56,16 @@ function watchForStuck () {
     console.log('[body] stuck, giving up on this path')
     steve.bot.pathfinder.setGoal(null)
     if (steve.errand) return // the errand skips that block and tries another
-    if (steve.fighting || showingWhat()) {
-      steve.fighting = null
-      if (showingWhat()) doneShowing()
-      else resume()
-      return
-    }
+    const wasFighting = Boolean(steve.fighting)
+    if (wasFighting) endFight()
+    if (lostTheWay() || wasFighting) return
     emit({ type: 'path_failed', reason: 'stuck' })
   }
 }
 
-module.exports = { installMoving }
+// Walk to where he can reach this block (to dig it, or open a chest or crafting table).
+function walkWithinReach (pos) {
+  return withTimeout(steve.bot.pathfinder.goto(new goals.GoalLookAtBlock(pos, steve.bot.world, { reach: 4 })), 30000)
+}
+
+module.exports = { installMoving, walkWithinReach }

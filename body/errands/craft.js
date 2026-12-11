@@ -1,10 +1,9 @@
 // Crafting at a table, making the parts too (logs -> planks -> sticks).
 
 const { Vec3 } = require('vec3')
-const { goals } = require('mineflayer-pathfinder')
 const steve = require('../steve')
 const { become } = require('../activity')
-const { withTimeout } = require('../util')
+const { walkWithinReach } = require('../moving')
 const { have } = require('../world')
 
 const CRAFT_RADIUS = 32 // a crafting table "nearby"
@@ -54,7 +53,7 @@ async function craft (msg) {
   const where = { x: table.position.x, y: table.position.y, z: table.position.z }
   become('idle')
   try {
-    await withTimeout(steve.bot.pathfinder.goto(new goals.GoalLookAtBlock(table.position, steve.bot.world, { reach: 4 })), 30000)
+    await walkWithinReach(table.position)
   } catch (err) {
     return { ok: false, reason: 'far', message: "couldn't walk to the crafting table", table: where }
   }

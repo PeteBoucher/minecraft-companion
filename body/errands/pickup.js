@@ -2,7 +2,7 @@
 
 const { goals } = require('mineflayer-pathfinder')
 const steve = require('../steve')
-const { waitOutFight } = require('../buddy')
+const { waitOutFight } = require('../activity')
 const { sleep, withTimeout } = require('../util')
 
 // Walk over every dropped item near `pos` to pick it up. A fight in between doesn't make him

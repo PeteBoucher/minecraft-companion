@@ -2,7 +2,7 @@
 
 const steve = require('./steve')
 const { playerEntity } = require('./players')
-const { CONTAINERS, exposed, inTree } = require('./world')
+const { CONTAINERS, blockIds, exposed, inTree } = require('./world')
 
 function scout (msg) {
   const radius = Math.min(Number(msg.radius) || 24, 32)
@@ -12,7 +12,7 @@ function scout (msg) {
     const d = pos.distanceTo(me)
     if (!best || d < best.d) best = { kind, name, pos, d }
   }
-  const ids = (msg.blocks || []).map((n) => steve.bot.registry.blocksByName[n]).filter(Boolean).map((b) => b.id)
+  const ids = blockIds(msg.blocks || [])
   if (ids.length) {
     for (const pos of steve.bot.findBlocks({ matching: ids, maxDistance: radius, count: 64 })) {
       const name = steve.bot.blockAt(pos).name
@@ -34,7 +34,7 @@ function lookTarget (msg) {
   if (target.error) return { ok: false, message: target.error }
   let block = steve.bot.blockAtEntityCursor(target.entity, 6)
   if (!block || !CONTAINERS.has(block.name)) {
-    const ids = [...CONTAINERS].map((n) => steve.bot.registry.blocksByName[n]).filter(Boolean).map((b) => b.id)
+    const ids = blockIds(CONTAINERS)
     const pos = steve.bot.findBlocks({ point: target.entity.position, matching: ids, maxDistance: 4, count: 1 })[0]
     block = pos ? steve.bot.blockAt(pos) : null
   }
