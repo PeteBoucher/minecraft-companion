@@ -1,0 +1,103 @@
+// Errands: gathering on his own until he has enough, then reporting back.
+
+const { goals } = require('mineflayer-pathfinder')
+const steve = require('../steve')
+const { resume, waitOutFight } = require('../buddy')
+const { holdToolFor, nextTarget } = require('./blocks')
+const { collectAround, dropsNear, pickUpDrops, unreachableDrops } = require('./pickup')
+const { keepProtectionFresh, mayBreak, protectZones } = require('./protect')
+const { fellTree, nextTree } = require('./trees')
+const { emit } = require('../link')
+const { RETREAT_HP } = require('../survival')
+const { withTimeout } = require('../util')
+const { have, roomFor } = require('../world')
+
+// Everything this errand counts: one item, or several (any kind of log).
+function haveAll (e) {
+  return e.items.reduce((n, item) => n + have(item), 0)
+}
+
+function startErrand (msg) {
+  if (steve.errand) return { ok: false, message: `already gathering ${steve.errand.item.replace(/_/g, ' ')}` }
+  const targets = new Set((msg.blocks || []).filter((n) => steve.bot.registry.blocksByName[n]))
+  const items = (msg.items || [msg.item]).filter((n) => steve.bot.registry.itemsByName[n])
+  if (!targets.size || !items.length) return { ok: false, message: `can't gather ${msg.item}` }
+  const want = Math.max(1, Math.min(Number(msg.count) || 1, 64))
+  const how = ['face', 'tree'].includes(msg.how) ? msg.how : 'surface'
+  steve.errand = { item: msg.item, items, targets, want, how, start: 0, stop: null, dug: new Set(),
+    startY: Math.floor(steve.bot.entity.position.y), trees: 0, planted: 0, unplanted: 0 }
+  steve.errand.start = haveAll(steve.errand)
+  unreachableDrops.clear()
+  steve.following = steve.showing = steve.fighting = null
+  protectZones(msg.protect)
+  console.log(`[body] errand: ${want} ${msg.item} from ${[...targets].join(', ')}`)
+  runErrand(steve.errand).catch((err) => finishErrand('error', { error: err.message }))
+  return { ok: true, message: `off to gather ${want} ${msg.item.replace(/_/g, ' ')}` }
+}
+
+async function runErrand (e) {
+  const skip = new Set() // blocks he couldn't get to or break
+  let reported = 0
+  while (steve.errand === e) {
+    if (e.stop) return finishErrand(e.stop)
+    const got = haveAll(e) - e.start
+    if (got > reported) {
+      reported = got
+      emit({ type: 'errand_progress', item: e.item, got, want: e.want })
+    }
+    if (got >= e.want) return finishErrand('done')
+    await waitOutFight()
+    if (steve.errand !== e) return
+    if (dropsNear(10)) await collectAround(steve.bot.entity.position, 10) // anything left lying about
+    if (steve.bot.health <= RETREAT_HP) return finishErrand('hurt')
+    if (!e.items.some(roomFor)) return finishErrand('full')
+    keepProtectionFresh()
+    if (e.how === 'tree') {
+      const tree = nextTree(e, skip)
+      if (!tree) return finishErrand('none_left')
+      console.log(`[body] felling a ${tree.wood.replace(/_/g, ' ')} tree: ${tree.logs.length} logs`)
+      // A whole tree, even past the count: half a tree is a floating top.
+      if (!await fellTree(tree, e)) for (const log of tree.logs) skip.add(log.toString())
+      continue
+    }
+    const pos = nextTarget(e, skip)
+    if (!pos) return finishErrand('none_left')
+    const block = steve.bot.blockAt(pos)
+    const tool = steve.bot.pathfinder.bestHarvestTool(block)
+    if (!block.canHarvest(tool ? tool.type : null)) return finishErrand('need_tool', { block: block.name })
+    try {
+      await withTimeout(steve.bot.pathfinder.goto(new goals.GoalLookAtBlock(pos, steve.bot.world, { reach: 4 })), 30000)
+      if (e.stop) continue
+      const now = steve.bot.blockAt(pos)
+      if (!now || !e.targets.has(now.name) || !mayBreak(now)) { skip.add(pos.toString()); continue }
+      await holdToolFor(now)
+      await steve.bot.dig(now, true)
+      e.dug.add(pos.toString())
+      await pickUpDrops(pos)
+    } catch (err) {
+      if (steve.fighting) continue // a mob interrupted him: try the same block again afterwards
+      if (!e.stop) console.log(`[body] skipping ${block.name} at ${pos}: ${err.message}`)
+      skip.add(pos.toString())
+    }
+  }
+}
+
+function finishErrand (reason, extra = {}) {
+  const e = steve.errand
+  if (!e) return
+  steve.errand = null
+  resume() // standing still, or following whoever just called him back
+  const got = Math.max(0, haveAll(e) - e.start)
+  console.log(`[body] errand ${reason}: ${got} of ${e.want} ${e.item}`)
+  const trees = e.how === 'tree' ? { trees: e.trees, planted: e.planted, unplanted: e.unplanted } : {}
+  emit({ type: 'errand_done', reason, item: e.item, got, want: e.want, ...trees, ...extra })
+}
+
+function stopErrand () {
+  if (!steve.errand) return { ok: true, message: 'not on an errand' }
+  steve.errand.stop = 'stopped'
+  steve.bot.pathfinder.setGoal(null) // the walk he's on fails at once, and the errand ends
+  return { ok: true, message: `stopped gathering ${steve.errand.item.replace(/_/g, ' ')}` }
+}
+
+module.exports = { finishErrand, startErrand, stopErrand }
