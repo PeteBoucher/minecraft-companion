@@ -63,9 +63,11 @@ function watchForStuck () {
   }
 }
 
-// Walk to where he can reach this block (to dig it, or open a chest or crafting table).
+// Walk to where he can reach this block (to dig it, or open a chest or crafting table). 4.5 is a
+// player's reach; the pathfinder measures it from his feet, which is cautious already (4 left ore
+// in the top of a tunnel wall out of reach: from the right spot it measured 4.1).
 function walkWithinReach (pos) {
-  return withTimeout(steve.bot.pathfinder.goto(new goals.GoalLookAtBlock(pos, steve.bot.world, { reach: 4 })), 30000)
+  return withTimeout(steve.bot.pathfinder.goto(new goals.GoalLookAtBlock(pos, steve.bot.world, { reach: 4.5 })), 30000)
 }
 
 module.exports = { installMoving, walkWithinReach }

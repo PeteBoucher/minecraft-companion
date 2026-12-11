@@ -1,0 +1,53 @@
+const { test } = require('node:test')
+const assert = require('node:assert/strict')
+const { Vec3 } = require('vec3')
+const { fakeWorld } = require('./fake-world')
+const { leftOf, leftWallSpot } = require('../errands/torches')
+const { diggable } = require('../errands/blocks')
+
+const NORTH = 0
+const EAST = -Math.PI / 2
+
+test('left of the way he faces', () => {
+  assert.deepEqual(leftOf(NORTH), [-1, 0], 'facing north, left is west')
+  assert.deepEqual(leftOf(EAST), [0, -1], 'facing east, left is north')
+  assert.deepEqual(leftOf(Math.PI), [1, 0], 'facing south, left is east')
+})
+
+test('the torch goes on the wall to his left, at head height if there is wall there', () => {
+  const w = fakeWorld()
+  const feet = new Vec3(0, 20, 0)
+  w.set(-1, 21, 0, 'stone').set(-1, 20, 0, 'stone').set(1, 21, 0, 'stone') // a tunnel running north
+  const spot = leftWallSpot(feet, NORTH)
+  assert.equal(spot.wall.position.toString(), new Vec3(-1, 21, 0).toString())
+  assert.deepEqual([spot.face.x, spot.face.z], [1, 0], 'on the side facing into the tunnel')
+})
+
+test('in a wide tunnel the torch goes on the left wall a few blocks away', () => {
+  const w = fakeWorld()
+  w.set(-3, 21, 0, 'stone').set(1, 21, 0, 'stone') // he walks down the middle, the left wall 3 away
+  const spot = leftWallSpot(new Vec3(0, 20, 0), NORTH)
+  assert.equal(spot.wall.position.toString(), new Vec3(-3, 21, 0).toString())
+  w.set(-4, 21, 5, 'stone')
+  assert.equal(leftWallSpot(new Vec3(0, 20, 5), NORTH), null, '4 away: out of reach')
+})
+
+test('no wall on his left: no torch (never the right-hand wall)', () => {
+  const w = fakeWorld()
+  w.set(1, 21, 0, 'stone').set(1, 20, 0, 'stone') // wall only on the right going north
+  assert.equal(leftWallSpot(new Vec3(0, 20, 0), NORTH), null)
+})
+
+test('cave ore: any he could see, but not too far below where he set off', () => {
+  const w = fakeWorld()
+  for (const y of [40, 60]) {
+    w.set(0, y, 0, 'iron_ore').set(1, y, 0, 'stone').set(0, y, 1, 'stone').set(0, y + 1, 0, 'stone').set(0, y - 1, 0, 'stone')
+    // the west side is open: a cave wall
+  }
+  w.set(5, 60, 5, 'iron_ore')
+  for (const [dx, dy, dz] of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]) w.set(5 + dx, 60 + dy, 5 + dz, 'stone')
+  const e = { how: 'cave', startY: 70, dug: new Set() }
+  assert.equal(diggable(new Vec3(0, 60, 0), e), true, 'on a cave wall, 10 below')
+  assert.equal(diggable(new Vec3(0, 40, 0), e), false, '30 below: too deep')
+  assert.equal(diggable(new Vec3(5, 60, 5), e), false, 'buried: no x-ray')
+})

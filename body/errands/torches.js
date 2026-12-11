@@ -1,0 +1,76 @@
+// Our convention: in caves, torches go on the left wall going in. Coming out they're on your
+// right, so they point the way home. Steve lights the way on a cave errand whenever it's dark
+// where he is and there's no torch nearby, from the torches he carries.
+
+const { Vec3 } = require('vec3')
+const steve = require('../steve')
+const { every } = require('../util')
+const { blockIds, have } = require('../world')
+
+const DARK = 8 // light below this (from the sky or from torches) is dark enough to light
+const SPACING = 7 // he lights it only if no torch is this close already
+const WALL_REACH = 3 // how far to his left he looks for a wall
+let placing = false
+let trail = null // where he was when his heading was last worked out
+let heading = 0 // the way he's going (a yaw), from how he moves, not where he looks: digging
+//                 ore on a side wall he faces the wall, but "left" is left of the way in
+
+function installTorches () {
+  steve.bot.on('physicsTick', torchTick)
+}
+
+const torchTick = every(500, () => {
+  const at = steve.bot.entity.position
+  if (!trail || at.distanceTo(trail) > 5) trail = at.clone() // a new start (or a teleport)
+  else if (at.distanceTo(trail) >= 1) {
+    heading = Math.atan2(-(at.x - trail.x), -(at.z - trail.z)) // mineflayer's yaw: north is 0, west is π/2
+    trail = at.clone()
+  }
+  if (placing || !steve.errand || steve.errand.how !== 'cave' || steve.fighting || steve.bot.targetDigBlock) return
+  placing = true
+  lightTheWay().catch((err) => console.log('[body] torch failed:', err.message)).finally(() => { placing = false })
+})
+
+// Dark where he stands: no daylight getting in, and no torch close enough to light it up.
+function inTheDark () {
+  const head = steve.bot.blockAt(steve.bot.entity.position.floored().offset(0, 1, 0))
+  return Boolean(head) && head.skyLight < DARK && head.light < DARK
+}
+
+// The way he's facing, to the nearest compass point, and the side to his left: facing north
+// (-z), left is west (-x).
+function leftOf (yaw) {
+  const dx = -Math.sin(yaw)
+  const dz = -Math.cos(yaw)
+  const [fx, fz] = Math.abs(dx) > Math.abs(dz) ? [Math.sign(dx), 0] : [0, Math.sign(dz)]
+  return [fz, -fx || 0] // (not -0)
+}
+
+// Where a torch goes on the wall to his left: the first solid block to his left, up to WALL_REACH
+// away (in a wide tunnel he walks down the middle), at head height if there's wall there, else at
+// his feet. Null if there's no wall on his left within reach.
+function leftWallSpot (feet, yaw) {
+  const [lx, lz] = leftOf(yaw)
+  for (const dy of [1, 0]) {
+    for (let k = 1; k <= WALL_REACH; k++) {
+      const cell = steve.bot.blockAt(feet.offset(lx * (k - 1), dy, lz * (k - 1)))
+      if (!cell || cell.boundingBox !== 'empty' || cell.name === 'water') break // no room for a torch here
+      const wall = steve.bot.blockAt(feet.offset(lx * k, dy, lz * k))
+      if (wall && wall.boundingBox === 'block') return { wall, face: new Vec3(-lx || 0, 0, -lz || 0) }
+    }
+  }
+  return null
+}
+
+async function lightTheWay () {
+  if (!inTheDark() || !have('torch')) return
+  const lit = steve.bot.findBlocks({ matching: blockIds(['torch', 'wall_torch']), maxDistance: SPACING, count: 1 })
+  if (lit.length) return
+  const spot = leftWallSpot(steve.bot.entity.position.floored(), heading)
+  if (!spot) return // open cave floor, no wall on his left: on to where there is one
+  await steve.bot.equip(steve.bot.inventory.items().find((i) => i.name === 'torch'), 'hand')
+  await steve.bot.placeBlock(spot.wall, spot.face)
+  console.log(`[body] torch on the left wall at ${spot.wall.position.plus(spot.face)}`)
+}
+
+module.exports = { inTheDark, installTorches, leftOf, leftWallSpot }

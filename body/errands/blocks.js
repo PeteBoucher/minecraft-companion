@@ -2,9 +2,10 @@
 
 const steve = require('../steve')
 const { mayBreak } = require('./protect')
-const { blockIds, openToSky, wet } = require('../world')
+const { blockIds, exposed, openToSky, wet } = require('../world')
 
 const ERRAND_RADIUS = 48 // how far from where he is Steve looks for the next block
+const CAVE_DEPTH = 24 // ore in caves: no deeper than this below where he set off
 
 // Steve never digs holes he can't walk out of, and never digs into the ground.
 //   surface: only the top layer, one block deep: open sky (or plants) above, and never the block
@@ -12,8 +13,12 @@ const ERRAND_RADIUS = 48 // how far from where he is Steve looks for the next bl
 //   face:    only the outside of a cliff or hill: the air in front of it is open to the sky
 //            (not a crevice or cave), it's no lower than where he started, and it was open before
 //            he got there (so he never tunnels in).
+//   cave:    ore he can see: open to air on some side (a cave wall, a cliff, a ravine), never more
+//            than CAVE_DEPTH below where he set off. He walks there (he never digs his way), so
+//            ore he can't reach is skipped.
 const SIDES = [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]]
 function diggable (pos, e) {
+  if (e.how === 'cave') return pos.y >= e.startY - CAVE_DEPTH && exposed(pos)
   if (e.how === 'face') {
     if (pos.y < e.startY) return false
     return SIDES.some(([dx, dy, dz]) => {

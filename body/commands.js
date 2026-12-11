@@ -14,12 +14,12 @@
 //                  {id, cmd: "world"} -> time (ticks into the day, 0-23999), raining, thunder, dimension
 //                  {id, cmd: "door", action: "open" | "close"} the nearest door, trapdoor or gate (walks over if needed)
 //                  {id, cmd: "gesture", kind: "nod" | "wave" | "point" | "celebrate", direction?, username?}
-//                  {id, cmd: "gather", item, items?: [names], blocks: [names], count, how: "surface" | "face" | "tree",
+//                  {id, cmd: "gather", item, items?: [names], blocks: [names], count, how: "surface" | "face" | "tree" | "cave",
 //                    protect: [{x, y, z, r}]} start an errand: dig the nearest blocks he can reach without leaving
 //                    a pit (see diggable), or fell whole trees, until he has `count` more of `items` (default [item]). Answers at once; then
 //                    {type: "errand_progress", item, got, want} and finally {type: "errand_done", reason, item, got, want}
 //                    (+ trees, planted, unplanted for trees)
-//                    (reason: done | none_left | need_tool (+block) | hurt | full | died | stopped | error)
+//                    (reason: done | none_left | need_tool (+block) | hurt | full | night | dark | died | stopped | error)
 //                  {id, cmd: "stop_work"} end the errand (so does any move command)
 //                  {id, cmd: "deposit", x, y, z, items: [names]} walk to that chest and put those items in
 //                  {id, cmd: "look_target", username} -> the chest or barrel the player is looking at, as `block`

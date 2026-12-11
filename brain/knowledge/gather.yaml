@@ -13,7 +13,9 @@
 #   items:  what counts towards the errand, if not just the item itself (any kind of log)
 #   names:  other words players use for it
 #
-# Caves and ores come in a later step. Mangroves are left out: their roots tangle.
+#           cave: ore he can see: open to a cave, ravine or cliff, at most 24 blocks below where he
+#           set off. He walks to it (never digs tunnels) and needs torches to light the way.
+# Mangroves are left out: their roots tangle.
 
 items:
   dirt:
@@ -39,6 +41,49 @@ items:
     blocks: [clay]
     rarity: uncommon
     names: [clay]
+
+  # ---- ore (cave: only ore he can see from a cave, ravine or cliff; needs torches) ----
+  coal:
+    blocks: [coal_ore, deepslate_coal_ore]
+    tool: pickaxe
+    how: cave
+    rarity: uncommon
+    names: [coal ore]
+  raw_copper:
+    blocks: [copper_ore, deepslate_copper_ore]
+    tool: pickaxe
+    tier: stone
+    how: cave
+    rarity: uncommon
+    names: [copper, copper ore]
+  raw_iron:
+    blocks: [iron_ore, deepslate_iron_ore]
+    tool: pickaxe
+    tier: stone
+    how: cave
+    rarity: rare
+    names: [iron, iron ore]
+  lapis_lazuli:
+    blocks: [lapis_ore, deepslate_lapis_ore]
+    tool: pickaxe
+    tier: stone
+    how: cave
+    rarity: rare
+    names: [lapis, lapis ore]
+  raw_gold:
+    blocks: [gold_ore, deepslate_gold_ore]
+    tool: pickaxe
+    tier: iron
+    how: cave
+    rarity: rare
+    names: [gold, gold ore]
+  redstone:
+    blocks: [redstone_ore, deepslate_redstone_ore]
+    tool: pickaxe
+    tier: iron
+    how: cave
+    rarity: rare
+    names: [redstone ore, redstone dust]
 
   # ---- trees ----
   logs:

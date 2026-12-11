@@ -72,8 +72,14 @@ function watchForDusk () {
   wasDay = day
 }
 
+// Daytime: before dusk or after dawn.
+function isDay () {
+  const t = steve.bot.time.timeOfDay
+  return t < DUSK || t >= DAWN
+}
+
 function worldNow () {
   return { ok: true, message: 'ok', time: steve.bot.time.timeOfDay, raining: steve.bot.isRaining, thunder: isThundering(), dimension: steve.bot.game.dimension }
 }
 
-module.exports = { forgetWeather, installRelay, worldNow }
+module.exports = { forgetWeather, installRelay, isDay, worldNow }

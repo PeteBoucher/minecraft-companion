@@ -17,10 +17,35 @@ async function collectAround (pos, radius) {
       en.position.distanceTo(pos) < radius && en.position.distanceTo(steve.bot.entity.position) > 1)
     if (!drop) return
     try {
-      await withTimeout(steve.bot.pathfinder.goto(new goals.GoalNear(drop.position.x, drop.position.y, drop.position.z, 1)), 5000)
+      await walkOver(drop)
     } catch (err) {
       if (!steve.fighting) tried.add(drop.id) // out of reach: try the others
     }
+  }
+}
+
+// Walk over a dropped item. One lying in a hole in a wall (where he dug ore out) has nowhere to
+// stand next to it, so he gets as close as he can and steps into the wall to reach it.
+async function walkOver (drop) {
+  const at = drop.position
+  try {
+    await withTimeout(steve.bot.pathfinder.goto(new goals.GoalNear(at.x, at.y, at.z, 1)), 5000)
+  } catch (err) {
+    if (steve.fighting) throw err
+    await withTimeout(steve.bot.pathfinder.goto(new goals.GoalNear(at.x, at.y, at.z, 2)), 5000)
+    if (at.y < steve.bot.entity.position.y - 0.5) throw err // below him: stepping out could walk him off a ledge
+    await stepInto(drop)
+    if (steve.bot.entities[drop.id]) throw err
+  }
+}
+
+async function stepInto (drop) {
+  await steve.bot.lookAt(drop.position, true)
+  steve.bot.setControlState('forward', true)
+  try {
+    for (let i = 0; i < 10 && steve.bot.entities[drop.id]; i++) await sleep(100)
+  } finally {
+    steve.bot.setControlState('forward', false)
   }
 }
 
@@ -35,9 +60,8 @@ async function pickUpDrops (pos) {
   const drops = Object.values(steve.bot.entities).filter((en) => en.name === 'item' && en.position.distanceTo(centre) < 4)
   for (const drop of drops) {
     if (!steve.bot.entities[drop.id]) continue // already picked up on the way to another
-    const at = drop.position
     try {
-      await withTimeout(steve.bot.pathfinder.goto(new goals.GoalNear(at.x, at.y, at.z, 1)), 5000)
+      await walkOver(drop)
     } catch (err) { /* it fell somewhere he can't get to: leave it */ }
   }
 }

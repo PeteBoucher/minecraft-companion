@@ -5,11 +5,13 @@ const { become, doneWorking, waitOutFight } = require('../activity')
 const { holdToolFor, nextTarget } = require('./blocks')
 const { collectAround, dropsNear, pickUpDrops, unreachableDrops } = require('./pickup')
 const { keepProtectionFresh, mayBreak, protectZones } = require('./protect')
+const { inTheDark } = require('./torches')
 const { fellTree, nextTree } = require('./trees')
 const { emit } = require('../link')
 const { walkWithinReach } = require('../moving')
+const { isDay } = require('../relay')
 const { RETREAT_HP } = require('../survival')
-const { have, roomFor } = require('../world')
+const { have, openToSky, roomFor } = require('../world')
 
 // Everything this errand counts: one item, or several (any kind of log).
 function haveAll (e) {
@@ -22,9 +24,9 @@ function startErrand (msg) {
   const items = (msg.items || [msg.item]).filter((n) => steve.bot.registry.itemsByName[n])
   if (!targets.size || !items.length) return { ok: false, message: `can't gather ${msg.item}` }
   const want = Math.max(1, Math.min(Number(msg.count) || 1, 64))
-  const how = ['face', 'tree'].includes(msg.how) ? msg.how : 'surface'
+  const how = ['face', 'tree', 'cave'].includes(msg.how) ? msg.how : 'surface'
   steve.errand = { item: msg.item, items, targets, want, how, start: 0, stop: null, dug: new Set(),
-    startY: Math.floor(steve.bot.entity.position.y), trees: 0, planted: 0, unplanted: 0 }
+    startY: Math.floor(steve.bot.entity.position.y), trees: 0, planted: 0, unplanted: 0, byDay: isDay() }
   steve.errand.start = haveAll(steve.errand)
   unreachableDrops.clear()
   become('working')
@@ -50,6 +52,10 @@ async function runErrand (e) {
     if (dropsNear(10)) await collectAround(steve.bot.entity.position, 10) // anything left lying about
     if (steve.bot.health <= RETREAT_HP) return finishErrand('hurt')
     if (!e.items.some(roomFor)) return finishErrand('full')
+    // Sent out in daylight, he comes home when night falls if he's out in the open. (Sent at night,
+    // or down in a cave, he carries on: it's dark down there anyway.)
+    if (e.byDay && !isDay() && openToSky(steve.bot.entity.position.floored().offset(0, 1, 0))) return finishErrand('night')
+    if (e.how === 'cave' && inTheDark() && !have('torch')) return finishErrand('dark')
     keepProtectionFresh()
     if (e.how === 'tree') {
       const tree = nextTree(e, skip)

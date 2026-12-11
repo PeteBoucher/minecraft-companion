@@ -32,6 +32,7 @@ DAILY_LIMIT = {"common": 256, "uncommon": 64, "rare": 16}  # per item per day, f
 MAX_QUEUE = 8
 CRAFTABLE = ("stone", "wooden")  # tool materials Steve makes himself at a crafting table, best first
 WOOD_FOR_A_TOOL = 3  # logs: enough planks and sticks for any wooden or stone tool
+TORCHES_FOR_A_CAVE = 4  # he won't go into caves for ore with fewer: he lights the way (left wall going in)
 ERRAND_MAX_S = 600  # he comes back with what he has after 10 minutes
 WAIT_FOR_TOOL_S = 300  # an errand he couldn't start for want of a tool starts by itself if he's given one this soon
 STORAGE_ZONE = 8  # blocks around the storage chest Steve never digs
@@ -46,12 +47,16 @@ WHY = {
     "full": "his pockets are full (a player can ask for their stuff back to make room)",
     "died": "he was knocked out (he keeps his things)",
     "error": "something went wrong",
+    "night": "night fell while he was out in the open, so he came home before the monsters came out",
+    "dark": "he ran out of torches in a dark cave, so he came back out (he lights the way as he goes)",
 }
 NONE_LEFT = {  # what "none left" means for each way of gathering, so players know where to take him
     "surface": "there's none left on the surface within about 48 blocks (he only takes the top layer, never digs pits)",
     "face": ("there's no bare cliff or hillside within about 48 blocks (he only takes stone from faces open to the "
              "sky, never from caves, pits or under the ground): take him somewhere with a bare cliff"),
     "tree": "there are no more trees he can fell within about 48 blocks (he leaves giant trees he can't reach the top of)",
+    "cave": ("there's no ore he can see and walk to within about 48 blocks (he only takes ore showing in a cave, ravine "
+             "or cliff, at most 24 blocks below where he set off, and never digs tunnels to it): take him near a cave"),
 }
 
 
@@ -62,7 +67,7 @@ class Gatherable:
     tool: str | None  # pickaxe, shovel, axe
     tier: str
     rarity: str
-    how: str = "surface"  # surface: the top layer only; face: the sides of cliffs and hills; tree: whole trees
+    how: str = "surface"  # surface: the top layer; face: the sides of cliffs and hills; tree: whole trees; cave: ore he can see
     items: tuple[str, ...] = ()  # what counts towards the errand (any kind of log); default just the item
 
     @property
@@ -104,7 +109,7 @@ class GatherBook:
             assert tier in TIER, f"{key}: unknown tier {tier}"
             assert entry.get("rarity", "common") in DAILY_LIMIT, f"{key}: unknown rarity {entry.get('rarity')}"
             how = entry.get("how", "surface")
-            assert how in ("surface", "face", "tree"), f"{key}: unknown way to dig {how}"
+            assert how in ("surface", "face", "tree", "cave"), f"{key}: unknown way to dig {how}"
             self.items[key] = Gatherable(key, tuple(entry["blocks"]), entry.get("tool"), tier,
                                          entry.get("rarity", "common"), how, tuple(entry.get("items") or ()))
             for name in [key, key.replace("_", " "), *(entry.get("names") or [])]:
@@ -335,12 +340,20 @@ class Errands:
             result["message"] += f". {limit}"
         return result
 
+    async def _torches(self) -> int:
+        return sum(s.count for s in await self._game.bot_items() if s.item == "torch")
+
     async def _has_tool(self, what: Gatherable) -> bool:
         return not what.tool or any(what.can_use(s.item) for s in await self._game.bot_items())
 
     async def _set_off(self, r: Request, what: Gatherable) -> dict:
         """Starts an errand, first making the tool it needs if he hasn't got one: at a crafting table
-        near him, from what he carries, or from wood he chops for it first."""
+        near him, from what he carries, or from wood he chops for it first. Caves need torches too."""
+        if what.how == "cave" and (torches := await self._torches()) < TORCHES_FOR_A_CAVE:
+            self._needs_tool = (r, self._clock())  # torches given to him start it
+            return _fail(f"to look for {what.name} in caves Steve needs some torches (at least {TORCHES_FOR_A_CAVE}; "
+                         f"he has {torches}): he lights the way, on the left wall going in, so they point the way out. "
+                         f"Ask {self._call(r.player)} to give him some to keep")
         if await self._has_tool(what):
             return await self._begin(r, what)
         made = await self._make_tool(what)
@@ -349,7 +362,7 @@ class Errands:
             if result["ok"]:
                 result["message"] = f"Steve {made['message']} first. {result['message']}"
             return result
-        if made.get("reason") == "missing":
+        if made.get("reason") == "missing" and what.tier == "wooden":  # wood is all a wooden tool takes
             wood = self._book.find("logs")
             if wood and self.left_today(wood) >= WOOD_FOR_A_TOOL:
                 return await self._begin(Request(r.player, wood.item, WOOD_FOR_A_TOOL), wood, then=r)
