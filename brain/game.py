@@ -5,6 +5,7 @@ into a command, and structures/biomes only come from the allow-lists below, so
 nothing the model writes is ever pasted into a command as-is.
 """
 
+import asyncio
 import math
 import re
 from dataclasses import dataclass
@@ -129,6 +130,13 @@ def parse_pos(output: str) -> tuple[float, float, float] | None:
 def parse_dimension(output: str) -> str | None:
     m = re.search(r'"minecraft:(\w+)"', output)
     return m[1] if m else None
+
+
+# Where the other half of a double chest is, by which half this is and the way it faces.
+CHEST_PARTNER = {
+    "left": {"north": (1, 0), "east": (0, 1), "south": (-1, 0), "west": (0, -1)},  # clockwise
+    "right": {"north": (-1, 0), "east": (0, -1), "south": (1, 0), "west": (0, 1)},  # anticlockwise
+}
 
 
 def _top_level_dicts(snbt: str) -> list[str]:
@@ -361,6 +369,15 @@ class Game:
                     return
         await self._rcon.command(f"tp {self._bot} {player}")
 
+    async def teleport_bot_onto(self, x: int, y: int, z: int) -> None:
+        """Teleport Steve to stand on this block (the bank a bridge starts from), or next to it if there's
+        no room. (Next to a bridge's first block, he once landed down in the hollow it crossed.)"""
+        at = f"execute positioned {int(x) + 0.5} {int(y) + 1} {int(z) + 0.5}"
+        if "passed" in await self._rcon.command(f"{at} {ROOM_TO_STAND}"):
+            await self._rcon.command(f"{at} run tp {self._bot} ~ ~ ~")
+        else:
+            await self.teleport_bot_near(x, y, z)
+
     async def teleport_bot_near(self, x: int, y: int, z: int) -> None:
         """Teleport Steve next to a block (the storage chest), somewhere he has room to stand."""
         x, y, z = int(x), int(y), int(z)
@@ -422,6 +439,53 @@ class Game:
         return (await self._rcon.command(f"give {player} minecraft:{item} {int(count)}")).startswith("Gave")
 
     # ---- giving back what Steve picked up ----
+
+    async def container_items(self, x: int, y: int, z: int) -> dict[str, int] | None:
+        """What's in the chest or barrel at x y z (both halves of a double chest), by item; None if
+        there's no container there. Read over RCON, so Steve needn't walk there: an unloaded chunk is
+        force-loaded for a moment and released again."""
+        loaded: list[tuple[int, int]] = []
+        try:
+            here = await self._block_items(x, y, z, loaded)
+            if here is None:
+                return None
+            counts: dict[str, int] = {}
+            partner = await self._chest_partner(x, y, z)
+            for slots in [here] + ([await self._block_items(*partner, loaded) or []] if partner else []):
+                for slot in slots:
+                    counts[slot.item] = counts.get(slot.item, 0) + slot.count
+            return counts
+        finally:
+            for cx, cz in loaded:
+                await self._rcon.command(f"forceload remove {cx} {cz}")
+
+    async def _block_items(self, x: int, y: int, z: int, loaded: list[tuple[int, int]]) -> list[Slot] | None:
+        command = f"data get block {x} {y} {z} Items"
+        out = await self._rcon.command(command)
+        if "not loaded" in out:
+            if (await self._rcon.command(f"forceload add {x} {z}")).startswith("Marked"):
+                loaded.append((x, z))  # only what we loaded is released
+            for _ in range(20):
+                await asyncio.sleep(0.1)
+                out = await self._rcon.command(command)
+                if "not loaded" not in out:
+                    break
+        if "has the following block data" not in out:
+            return None
+        return parse_slots(out)
+
+    async def _chest_partner(self, x: int, y: int, z: int) -> tuple[int, int, int] | None:
+        """The other half of a double chest: a left half's partner is clockwise of the way it faces,
+        a right half's anticlockwise."""
+        for kind in ("chest", "trapped_chest"):
+            for side in ("left", "right"):
+                if "passed" not in await self._rcon.command(f"execute if block {x} {y} {z} minecraft:{kind}[type={side}]"):
+                    continue
+                for facing, (dx, dz) in CHEST_PARTNER[side].items():
+                    if "passed" in await self._rcon.command(
+                            f"execute if block {x} {y} {z} minecraft:{kind}[facing={facing}]"):
+                        return x + dx, y, z + dz
+        return None
 
     async def bot_items(self) -> list[Slot]:
         return parse_slots(await self._rcon.command(f"data get entity {self._bot} Inventory"))

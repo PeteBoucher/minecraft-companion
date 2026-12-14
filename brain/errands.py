@@ -139,10 +139,10 @@ class Request:
     player: str
     item: str
     count: int
-    deliver: str = "me"  # "me" (hand it to the player) or "chest" (the storage chest)
+    deliver: str = "me"  # "me" (hand it to the player), "chest" (the storage chest) or "build" (he keeps it to build with)
 
     def __post_init__(self):
-        object.__setattr__(self, "deliver", "chest" if self.deliver == "chest" else "me")
+        object.__setattr__(self, "deliver", self.deliver if self.deliver in ("chest", "build") else "me")
 
 
 @dataclass(frozen=True)
@@ -266,11 +266,22 @@ class Errands:
         self._table: dict | None = None  # the crafting table he last used: {x, y, z}
         self._come_to: Callable[[str], Awaitable[dict]] | None = None
         self._give_back: Callable[..., Awaitable[dict]] | None = None
+        self._for_build: Callable[[str, str, bool], Awaitable[list[Event]]] | None = None
 
     def connect(self, come_to: Callable[[str], Awaitable[dict]], give_back: Callable[..., Awaitable[dict]],
                 keep: Callable[[list[str]], None] = lambda items: None) -> None:
         """Steve's own moves, hand-overs and what he keeps live in the Toolbox, which also starts errands."""
         self._come_to, self._give_back, self._keep = come_to, give_back, keep
+
+    def build_with(self, gathered: Callable[[str, str, bool], Awaitable[list[Event]]]) -> None:
+        """The end of an errand for a build's blocks goes to the build (player, what he gathered or why none,
+        whether he was called back). He keeps the blocks even when called back: called back mid-gather, he
+        once handed over the wall's 21 blocks with the 4 he'd gathered."""
+        self._for_build = gathered
+
+    def storage_chest(self) -> tuple[int, int, int] | None:
+        """Where the storage chest is, if someone has shown Steve one."""
+        return self._store.storage()
 
     @property
     def busy(self) -> bool:
@@ -415,7 +426,9 @@ class Errands:
                                            f"chop {r.count} logs to make one at the crafting table; then he'll gather "
                                            f"{then.count} {later.name} for {self._call(then.player)}. He's left "
                                            f"{self._call(r.player)}'s side for now"}
-        where = "put them in the storage chest" if r.deliver == "chest" else f"bring them back to {self._call(r.player)}"
+        where = {"chest": "put them in the storage chest",
+                 "build": f"come back and build with them for {self._call(r.player)}"}.get(
+            r.deliver, f"bring them back to {self._call(r.player)}")
         return {"ok": True, "message": f"Steve is heading off on his own to gather {r.count} {what.name}, then he'll "
                                        f"{where}. He's left {self._call(r.player)}'s side for now"}
 
@@ -436,7 +449,8 @@ class Errands:
 
     async def recall(self, player: str) -> None:
         """Called back ('Steve, come here'): the body drops the errand when it gets the move, and
-        Steve hands over whatever he gathered so far to this player. The queue waits."""
+        Steve hands over whatever he gathered so far to this player (blocks for a build he keeps). The
+        queue waits."""
         if self.current:
             self.current.bring_to = player
             self._pause_queue()
@@ -612,6 +626,8 @@ class Errands:
                    else f"stopped after {got} of {e.count} {e.what.name} because {why}")
         if e.what.how == "tree":
             summary += self._trees(event)
+        if e.deliver == "build" and self._for_build:
+            return await self._for_build(e.player, summary, bool(e.bring_to or e.staying))
         if got == 0:
             return [Event(e.player, "errand", f"Steve's errand for {self._call(e.player)}: he {summary}, so he has "
                                               "nothing to hand over. Tell them in one short sentence.")]
@@ -619,6 +635,9 @@ class Errands:
             return [Event(e.player, "errand", f"Steve's errand for {self._call(e.player)}: he {summary} and is staying "
                                               f"put with the {e.what.name}; anyone can ask him for it. "
                                               "Tell them in one short sentence.")]
+        if e.deliver == "build" and not e.bring_to:
+            return [Event(e.player, "errand", f"Steve's errand for {self._call(e.player)}: he {summary} and keeps "
+                                              "them to build with.")]
         to = e.bring_to or e.player
         if e.deliver == "chest" and not e.bring_to:
             stored = await self._store_in_chest(e.what.counts)

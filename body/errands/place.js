@@ -25,7 +25,9 @@ async function placeBlockAt (cell, item) {
     await withTimeout(steve.bot.pathfinder.goto(goal), 20000)
     const at = goal.getFaceAndRef(steve.bot.entity.position.offset(0, 1.6, 0))
     if (!at) return false
-    await steve.bot.equip(steve.bot.inventory.items().find((i) => i.name === item), 'hand')
+    const block = steve.bot.inventory.items().find((i) => i.name === item)
+    if (!block) return false // the last one went a moment ago
+    await steve.bot.equip(block, 'hand')
     await steve.bot.placeBlock(steve.bot.blockAt(at.ref), at.face.scaled(-1))
     return true
   } catch (err) {
@@ -34,4 +36,24 @@ async function placeBlockAt (cell, item) {
   }
 }
 
-module.exports = { FREE, isFree, placeBlockAt }
+// Bridging, the sneak technique: stand on `ref` (the end of the bridge, or the bank), sneak, and
+// place `item` into `cell` against ref's side. The pathfinder's place goal wants to see that face,
+// and from on top of the block it can't: past the first block he stopped, "stuck". The server only
+// checks reach. -> true if placed.
+// (A walled bridge's sides and walls: standing on the middle of the slice, `stand`, against it or a side.)
+async function placeFromAbove (ref, cell, item, stand = ref) {
+  try {
+    await withTimeout(steve.bot.pathfinder.goto(new goals.GoalBlock(stand.x, stand.y + 1, stand.z)), 20000)
+    const block = steve.bot.inventory.items().find((i) => i.name === item)
+    if (!block) return false
+    await steve.bot.equip(block, 'hand')
+    steve.bot.setControlState('sneak', true)
+    await steve.bot.placeBlock(steve.bot.blockAt(ref), cell.minus(ref))
+    return true
+  } catch (err) {
+    if (!steve.fighting) console.log(`[body] couldn't place ${item} at ${cell} from ${ref}: ${err.message}`)
+    return false
+  }
+}
+
+module.exports = { FREE, isFree, placeBlockAt, placeFromAbove }

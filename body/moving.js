@@ -37,6 +37,13 @@ function onlyClimbable (on) {
   steve.bot.pathfinder.movements.maxDropDown = on ? STEP : DROP
 }
 
+// Building a bridge: no drops either, and keep out of the water (from there he can't place the
+// next block, and he'd count as fallen in).
+function bridging (on) {
+  onlyClimbable(on)
+  steve.bot.pathfinder.movements.liquidCost = on ? 100 : 1
+}
+
 function makeMoves () {
   const moves = new Movements(steve.bot)
   moves.canDig = false
@@ -79,4 +86,4 @@ function walkWithinReach (pos) {
   return withTimeout(steve.bot.pathfinder.goto(new goals.GoalLookAtBlock(pos, steve.bot.world, { reach: 4.5 })), 30000)
 }
 
-module.exports = { installMoving, onlyClimbable, walkWithinReach }
+module.exports = { bridging, installMoving, onlyClimbable, walkWithinReach }

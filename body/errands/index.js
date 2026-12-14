@@ -20,7 +20,7 @@ function haveAll (e) {
   return e.items.reduce((n, item) => n + have(item), 0)
 }
 
-// What he's out doing, for messages: "gathering sand", "filling a creeper crater".
+// What he's out doing, for messages: "gathering sand", "filling a creeper crater", "building a wall".
 function describe (e) {
   return e.doing || `gathering ${e.item.replace(/_/g, ' ')}`
 }
