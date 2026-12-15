@@ -74,23 +74,42 @@ GATHER_FIRST = re.compile(r"\b(gather|get|fetch|collect|mine|dig|find)\b.*\b(fir
 # Built now, as far as his blocks go, even when he's short.
 NOW = re.compile(r"\b(what you('ve)? (have|got)|as far as|as much as|anyway|just build)\b", re.IGNORECASE)
 NO = re.compile(r"^\W*(no|nope|nah|don'?t|never ?mind|cancel)\b", re.IGNORECASE)
+# A new build asked for, not this one ("yes, build a bridge to the north" while a wall waits).
+NEW_BUILD = re.compile(r"\b(build|make)( me| us)? (a|an|another)\b", re.IGNORECASE)
+# What may follow a yes and still be just a yes ("yes please Steve", "ok go for it").
+FILLER = {"please", "steve", "thanks", "thank", "you", "yes", "yeah", "yep", "ok", "okay", "sure", "go", "ahead",
+          "for", "it", "do", "that", "that's", "thats", "fine", "good", "great", "cool", "perfect", "sounds",
+          "now", "then", "and", "mate", "buddy", "alright", "right", "lets", "let's", "of", "course", "absolutely",
+          "definitely", "on", "keep", "going"}
+
+
+def _plain_yes(text: str) -> bool:
+    """A yes, and nothing else asked: "ok come here Steve" is a command, not a yes to the build."""
+    m = YES.match(text)
+    if not m or NEW_BUILD.search(text):
+        return False
+    rest = text[m.end():]
+    return all(w in FILLER for w in re.findall(r"[a-z']+", rest.lower())) or bool(ABOUT_BUILD.search(rest))
 
 
 def answer(text: str) -> str | None:
     """confirm_build for a plain yes, build_now for "build what you have", cancel_build for a plain no,
-    gather_for_build for "get the blocks first", None for anything else."""
+    gather_for_build for "get the blocks first", None for anything else (left to the model)."""
     if NO.match(text):
         return "cancel_build"
+    if NEW_BUILD.search(text):
+        return None
     if GATHER_FIRST.search(text):
         return "gather_for_build"
     if NOW.search(text):
         return "build_now"
-    return "confirm_build" if YES.match(text) else None
+    return "confirm_build" if _plain_yes(text) else None
 
 
 # "Get them from the storage chest" while a build waits: carry on with it (the model read it as "this is the
 # storage chest").
 FROM_CHEST = re.compile(r"\b(get|take|fetch|grab|use)\b.*\bchest\b", re.IGNORECASE)
+NOT = re.compile(r"\b(not|don'?t|do not|never|no|without|leave)\b", re.IGNORECASE)
 # While a build waits for blocks, only a yes that's about the build carries on with it (a stray "ok" mustn't).
 ABOUT_BUILD = re.compile(r"\b(wall|bridge|build|carry on|finish|start|go on)\b", re.IGNORECASE)
 
@@ -98,8 +117,8 @@ ABOUT_BUILD = re.compile(r"\b(wall|bridge|build|carry on|finish|start|go on)\b",
 def carry_on_answer(text: str) -> str | None:
     """While a build waits for blocks: confirm_build for "start the wall", gather_for_build for "get the
     blocks first", None for anything else (left to the model)."""
-    if FROM_CHEST.search(text):
-        return "confirm_build"
+    if FROM_CHEST.search(text):  # "don't take anything from the chest" is no go-ahead
+        return None if NOT.search(text) else "confirm_build"
     said = answer(text)
     if said == "gather_for_build":
         return said
@@ -151,6 +170,7 @@ class Plan:
     ask: str = "build"  # the question it waits on: "build" it, or build what he has "now" (gathering fell short)
     wall_item: str = ""  # a walled bridge: the wall block along its sides
     station: str | None = None  # where he makes them: "stonecutter" or "crafting_table" (None: none nearby)
+    whole: list[list[int]] | None = None  # a bridge: all its cells, even once only the rest are left to build
 
     def describe(self) -> str:
         if self.shape == "bridge":
@@ -225,9 +245,11 @@ def _fail(message: str) -> dict:
 class Builds:
     def __init__(self, store: BuildStore, body: Body, game: Game, call: Callable[[str], str] = lambda n: n,
                  can_gather: Callable[[str], bool] = lambda item: False, clock: Callable[[], float] = time.monotonic,
-                 storage: Callable[[], tuple[int, int, int] | None] = lambda: None):
+                 storage: Callable[[], tuple[int, int, int] | None] = lambda: None,
+                 errand_out: Callable[[], bool] = lambda: False):
         self._store, self._body, self._game, self._call = store, body, game, call
         self._can_gather, self._clock, self._storage = can_gather, clock, storage
+        self._errand_out = errand_out  # he's out on an errand: a build waits for him
         self._pending: dict[str, Plan] = {}  # described, waiting for a yes, by player
         self._waiting: dict[str, Plan] = {}  # said yes to, waiting for its blocks, by player
         self.current: tuple[str, Plan | Built] | None = None  # ("build", plan) or ("undo", built)
@@ -282,7 +304,7 @@ class Builds:
         if wall_item:  # each cell's block: the deck's, or the wall block
             cells = [[x, y, z, wall_item if role == "wall" else item, role] for x, y, z, _, role in cells]
         plan = Plan(player, item, shape, result["way"], length, height, cells, self._clock(), wall_item=wall_item,
-                    station=result.get("workstation"))
+                    station=result.get("workstation"), whole=cells if shape != "wall" else None)
         if not cells:
             return _fail(f"there's no room for a {plan.describe()} running {plan.way} from "
                          f"{self._call(player)}: something is in the way all along")
@@ -389,6 +411,10 @@ class Builds:
         any. Busy from the start, so the leash leaves him be while he fetches (it once pulled him back from
         the chest mid-withdrawal, and the wall was "done" with nothing placed)."""
         name = plan.item.replace("_", " ")
+        if self._errand_out():  # not off to the chest mid-errand (the body refuses the build after)
+            self._wait(plan, -1)  # carries on by itself once the errand is over
+            return {"ok": True, "message": f"Steve is out on an errand; he builds the {plan.describe()} when he's "
+                                           "back, by himself"}
         have, in_chest, need = await self._supply(plan)
         take = max(0, min(need - have, in_chest))
         self.current = ("build", plan)
@@ -409,12 +435,13 @@ class Builds:
                 self._wait(plan, have + took)
                 return no_walls
             result = await self._body.request("build", timeout=10.0, item=plan.item, cells=plan.cells,
-                                              shape=plan.shape)
+                                              shape=plan.shape, **({"whole": plan.whole} if plan.whole else {}))
         except Exception:
             self.current = None
             raise
         if not result["ok"]:
             self.current = None
+            self._wait(plan, have + took)  # kept, not lost: it carries on when he has more blocks
             return result
         self.current = ("build", replace(plan, fetched=took))
         fetched = f", with {took} {name} from the storage chest" if took else ""
@@ -428,7 +455,7 @@ class Builds:
     async def _back_to(self, plan: Plan) -> None:
         """Back from a far storage chest: onto the bank a bridge starts from (next to its first block he
         once landed down in the hollow), or beside a wall's first block."""
-        x, y, z = plan.cells[0][:3]
+        x, y, z = (plan.whole or plan.cells)[0][:3]  # a bridge's first deck block, even carrying on
         if plan.shape != "wall" and plan.way in COMPASS:
             dx, dz = COMPASS[plan.way]
             await self._game.teleport_bot_onto(x - dx, y, z - dz)
@@ -446,13 +473,21 @@ class Builds:
         cost = -(-to_make // TABLE_BATCH) * TABLE_BATCH if plan.station == "crafting_table" else to_make
         return len(plan.cells) - walls + cost
 
+    def _walls_to_make(self, plan: Plan, material: int, need: int, walls_have: int) -> int:
+        """All the walls he's short of, or with fewer blocks than it takes, the walls' share (none when
+        that share is too small for the crafting table's batch of 6)."""
+        to_make = max(0, self._walls(plan) - walls_have)
+        if material < need:
+            to_make = min(to_make, material * self._walls(plan) // max(1, len(plan.cells)))
+        if plan.station == "crafting_table" and min(material, to_make) and material < TABLE_BATCH:
+            return 0
+        return to_make
+
     async def _make_walls(self, plan: Plan, material: int, need: int) -> dict | None:
         """Makes the wall blocks he's short of, before building: all of them, or with fewer blocks than it
         takes, the walls' share. None when he has them; else why not (no table or stonecutter: he asks)."""
         walls_have = await self._carrying(plan.wall_item)
-        to_make = max(0, self._walls(plan) - walls_have)
-        if material < need:
-            to_make = min(to_make, material * self._walls(plan) // max(1, len(plan.cells)))
+        to_make = self._walls_to_make(plan, material, need, walls_have)
         if to_make <= 0:
             return None
         made = await self._body.request("make", timeout=120.0, item=plan.wall_item, count=to_make,
@@ -598,12 +633,13 @@ class Builds:
         return {"ok": True, "message": f"Steve has no {name}, so the {plan.describe()} still waits: he builds it "
                                        f"by himself once someone gives him some"}
 
-    def cancel(self, player: str) -> dict:
+    async def cancel(self, player: str) -> dict:
         asked = self._pending.pop(player, None)
         if asked is not None and asked.ask == "now":  # "no, don't build those yet": it keeps waiting
             plan = self._waiting.get(player, asked)
+            have, in_chest, need = await self._supply(plan)
             return {"ok": True, "message": f"Steve doesn't build yet: the {plan.describe()} waits for "
-                                           f"{len(plan.cells) - plan.baseline} more {plan.item.replace('_', ' ')} "
+                                           f"{max(1, need - have - in_chest)} more {plan.item.replace('_', ' ')} "
                                            "(given or dropped at his feet)"}
         if asked is None and self._waiting.pop(player, None) is None:
             return _fail("there was no build waiting")
@@ -638,11 +674,13 @@ class Builds:
             removed = event.get("removed") or []
             name = job.item.replace("_", " ")
             picked = min(len(removed), int(event.get("picked", len(removed))))
+            # Of the material that came from the chest (walls he picked up stay with him: they were made, not taken).
+            picked_item = int((event.get("picked_by") or {}).get(job.item, picked))
             returned = 0
             if reason == "done" and picked and job.from_chest and (chest := self._storage()) is not None:
                 self.current = kind, job  # busy while he puts them back
                 try:  # the blocks that came from the storage chest go back into it
-                    n = min(job.from_chest, picked)
+                    n = min(job.from_chest, picked_item)
                     returned, hopped = await self._at_chest(chest, "deposit", items=[job.item], limit={job.item: n})
                 finally:
                     self.current = None
@@ -681,9 +719,13 @@ class Builds:
         if reason in ("out_of_blocks", "fell"):  # the rest waits: for blocks, or for "carry on"
             rest = [c for c in job.cells if c not in placed]
             refill = await self._in_chest(job.item) if reason == "out_of_blocks" else 0
-            # Out of wall blocks with some of the deck's left: he makes more and carries on.
-            remake = (reason == "out_of_blocks" and not refill and bool(job.wall_item)
-                      and await self._carrying(job.item) > 0)
+            # Out of wall blocks with some of the deck's left: he makes more and carries on. Only if he can
+            # make some, and not after a pass that placed nothing (that restarted forever, 0 placed each time).
+            if reason == "out_of_blocks" and not refill and job.wall_item and placed:
+                rest_plan = replace(job, cells=rest)
+                material = await self._carrying(job.item)
+                need = self._need(rest_plan, walls := await self._carrying(job.wall_item))
+                remake = self._walls_to_make(rest_plan, material, need, walls) > 0
             # They said yes to the storage chest's blocks: with more in it, he goes back for them by himself.
             self._wait(replace(job, cells=rest), -1 if refill or remake else await self._carrying(job.item))
         what, name = job.describe(), job.item.replace("_", " ")

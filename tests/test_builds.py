@@ -1,4 +1,5 @@
 import asyncio
+from dataclasses import replace
 
 from brain.builds import PLAN_KEEPS_S, BuildStore, Builds, answer, asked_way, bridge_shape, carry_on_answer, material
 from brain.game import Game, parse_slots
@@ -219,7 +220,7 @@ def test_a_yes_too_late_or_without_a_plan_builds_nothing():
 def test_no_cancels():
     builds, *_ = make()
     run(builds.plan("BuilderAlex", "wall", 2, 2, "cobblestone"))
-    assert builds.cancel("BuilderAlex")["ok"]
+    assert run(builds.cancel("BuilderAlex"))["ok"]
     assert not builds.waiting_for_yes("BuilderAlex")
 
 
@@ -267,7 +268,7 @@ def test_no_to_building_what_he_has_keeps_the_wall_waiting():
     run(builds.plan("BuilderAlex", "wall", 20, 1, "cobblestone"))
     run(builds.confirm("BuilderAlex"))
     run(builds.gathered("BuilderAlex", "found none because there's no bare cliff within 48 blocks"))
-    assert "waits for 8 more cobblestone" in builds.cancel("BuilderAlex")["message"]
+    assert "waits for 8 more cobblestone" in run(builds.cancel("BuilderAlex"))["message"]
     builds._game._rcon.answers["data get entity Steve Inventory"] = COBBLE  # 8 more given
     assert run(builds.tick()) == [] and builds.busy and body.requests[-1][0] == "build"
 
@@ -646,3 +647,101 @@ def test_back_from_a_far_chest_he_lands_on_the_bank_not_beside_the_first_block()
     sent = builds._game._rcon.sent
     assert "execute positioned 0.5 65 0.5 run tp Steve ~ ~ ~" in sent, \
         "on the bank at 0 64 0, behind the first block at 1 64 0"
+
+
+# ---- review fixes (PR 13) ----
+
+def test_a_yes_with_another_command_is_left_to_the_model():
+    assert answer("ok come here Steve") is None, "a command, not a yes to the build"
+    assert answer("yes please Steve, go for it") == "confirm_build"
+    assert answer("ok build the wall") == "confirm_build"
+    assert answer("yes, build a bridge to the north") is None, "a new build"
+    assert carry_on_answer("yes, build a bridge to the north") is None
+    assert carry_on_answer("ok carry on with the wall") == "confirm_build"
+
+
+def test_dont_use_the_chest_is_no_go_ahead():
+    assert carry_on_answer("don't take anything from the chest") is None
+    assert carry_on_answer("leave the stuff in the chest") is None
+    assert carry_on_answer("get them from the storage chest") == "confirm_build"
+
+
+FORTY = 'Steve has the following entity data: [{count: 40, Slot: 0b, id: "minecraft:cobblestone"}]'
+
+
+def test_out_of_walls_with_too_few_blocks_to_make_more_it_waits_rather_than_restarting():
+    """Review: 2 cobblestone left, so no walls could be made: it restarted forever, 0 placed each time."""
+    two = 'Steve has the following entity data: [{count: 2, Slot: 0b, id: "minecraft:cobblestone"}]'
+    five = walled()
+    five["cells"] = [[x, *c[1:]] for x in range(1, 6) for c in walled()["cells"][:5]]  # 5 slices: 25 cells, 10 walls
+    builds, body, *_ = make(inventory=FORTY, results={"plan_build": five, "make": {"ok": True, "made": 10}})
+    run(builds.plan("BuilderAlex", "bridge", 0, 0, "cobblestone"))
+    run(builds.confirm("BuilderAlex"))
+    builds._game._rcon.answers["data get entity Steve Inventory"] = two
+    cells = body.requests[-1][1]["cells"]
+    [done] = run(builds.on_body({"type": "build_done", "reason": "out_of_blocks", "placed": cells[:3], "left": 7}))
+    assert "making more" not in done.say and "when I get" in done.say
+    sent = len(body.requests)
+    assert run(builds.tick()) == [] and len(body.requests) == sent, "no restart: he has no more than before"
+
+
+def test_out_of_walls_after_placing_nothing_it_does_not_go_round_again():
+    builds, body, *_ = make(results={"plan_build": walled(), "make": {"ok": True, "made": 4}})
+    run(builds.plan("BuilderAlex", "bridge", 0, 0, "cobblestone"))
+    run(builds.confirm("BuilderAlex"))
+    [done] = run(builds.on_body({"type": "build_done", "reason": "out_of_blocks", "placed": [], "left": 10}))
+    assert "making more" not in done.say
+
+
+def test_a_bridge_carried_on_still_knows_the_whole_bridge():
+    """Review: carried on with the cells left, he lost the bridge's line and placed from the water."""
+    builds, body, *_ = make(results={"plan_build": BRIDGE})
+    run(builds.plan("BuilderAlex", "plain_bridge", 0, 0, "cobblestone"))
+    run(builds.confirm("BuilderAlex"))
+    assert body.requests[-1][1]["whole"] == BRIDGE["cells"]
+    run(builds.on_body({"type": "build_done", "reason": "fell", "placed": BRIDGE["cells"][:4], "left": 1}))
+    run(builds.confirm("BuilderAlex"))
+    sent = body.requests[-1][1]
+    assert sent["cells"] == BRIDGE["cells"][4:] and sent["whole"] == BRIDGE["cells"]
+
+
+def test_a_yes_while_hes_out_on_an_errand_waits_for_him():
+    """Review: teleported to the chest mid-errand, then the body refused and the plan was lost."""
+    builds, body, *_ = make(inventory=FOUR, chest=CHEST_30, results={"withdraw": {"ok": True, "took": 16}})
+    out = [True]
+    builds._errand_out = lambda: out[0]
+    run(builds.plan("BuilderAlex", "wall", 3, 1, "cobblestone"))
+    said = run(builds.confirm("BuilderAlex"))
+    assert said["ok"] and "when he's back" in said["message"]
+    assert [c for c, _ in body.requests] == ["plan_build"], "no hop to the chest, no build"
+    out[0] = False
+    run(builds.tick())
+    assert [c for c, _ in body.requests][-1] == "build", "back from the errand: he builds it"
+
+
+def test_a_build_the_body_refuses_is_kept():
+    builds, body, *_ = make(results={"build": {"ok": False, "message": "already gathering sand"}})
+    run(builds.plan("BuilderAlex", "wall", 3, 1, "cobblestone"))
+    assert not run(builds.confirm("BuilderAlex"))["ok"]
+    assert builds.waiting_for_blocks("BuilderAlex")
+
+
+def test_undo_puts_back_only_the_chests_kind_of_block():
+    builds, body, clock, moves = make(inventory=FOUR, chest=CHEST_30, results={
+        "plan_build": MANY, "withdraw": {"ok": True, "took": 16}, "deposit": {"ok": True, "stored": {"cobblestone": 9}}})
+    run(builds.plan("BuilderAlex", "wall", 20, 1, "cobblestone"))
+    run(builds.confirm("BuilderAlex"))
+    run(builds.on_body({"type": "build_done", "reason": "done", "placed": MANY["cells"], "left": 0}))
+    run(builds.undo("BuilderAlex"))
+    run(builds.on_body({"type": "build_done", "undo": True, "reason": "done", "removed": MANY["cells"], "left": 0,
+                        "picked": 20, "picked_by": {"cobblestone": 9, "cobblestone_wall": 11}}))
+    assert body.requests[-1][1]["limit"] == {"cobblestone": 9}
+
+
+def test_no_to_building_what_he_has_says_what_hes_short_of():
+    """Review: it said cells - blocks he had; a walled bridge at a table takes 12 blocks for 10 cells."""
+    builds, *_ = make(inventory=FOUR, results={"plan_build": walled("crafting_table")})
+    run(builds.plan("BuilderAlex", "bridge", 0, 0, "cobblestone"))
+    run(builds.confirm("BuilderAlex"))
+    run(builds.gathered("BuilderAlex", "found none because there's no bare cliff within 48 blocks"))
+    assert "waits for 8 more cobblestone" in run(builds.cancel("BuilderAlex"))["message"]

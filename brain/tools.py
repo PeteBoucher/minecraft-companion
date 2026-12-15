@@ -587,7 +587,7 @@ class Toolbox:
 
     async def _tool_cancel_build(self, args: dict, asker: str) -> dict:
         builds, player, failed = await self._builder(asker)
-        return failed or builds.cancel(player)
+        return failed or await builds.cancel(player)
 
     async def _tool_undo_build(self, args: dict, asker: str) -> dict:
         builds, player, failed = await self._builder(asker)

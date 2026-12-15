@@ -9,7 +9,7 @@ const { become, waitOutFight } = require('../activity')
 const { holdToolFor } = require('./blocks')
 const { describe, finishErrand } = require('./index')
 const { collectAround, pickUpDrops } = require('./pickup')
-const { isFree, placeBlockAt, placeFromAbove } = require('./place')
+const { WATERY, isFree, placeBlockAt, placeFromAbove } = require('./place')
 const { isGround } = require('./protect')
 const { emit } = require('../link')
 const { bridging, walkWithinReach } = require('../moving')
@@ -77,9 +77,11 @@ function planBridge (start, way) {
     if (!here || !below) return { error: "it's too far across to see" }
     if (LAVA.test(here.name) || LAVA.test(below.name)) return { error: "there's lava in the way, and bridges over lava are too dangerous" }
     // Roofed over (a hollow under a path, a cave): no room to stand on it, so it's no gap to bridge.
-    const roofed = !isFree(cell.offset(0, 1, 0)) || !isFree(cell.offset(0, 2, 0))
-    const solid = !isFree(cell) || roofed
-    const step = !solid && here.name !== 'water' && !isFree(below.position) && below.name !== 'water' // ground one below
+    // (A lily pad on the water is no roof.)
+    const open = (pos) => isFree(pos) || steve.bot.blockAt(pos)?.name === 'lily_pad'
+    const roofed = !open(cell.offset(0, 1, 0)) || !open(cell.offset(0, 2, 0))
+    const solid = !open(cell) || roofed
+    const step = !solid && !WATERY.has(here.name) && !open(below.position) && !WATERY.has(below.name) // ground one below
     if (gap && (solid || step)) return { cells } // the other side
     if (!gap) {
       if (i > NEAR_EDGE + 2) break // no edge within a few steps
@@ -153,10 +155,12 @@ function planBuild (msg) {
   }
 }
 
-// {cmd: "build", item, cells: [[x, y, z, item?, role?]...], shape?}: place them, lowest first, otherwise
+// {cmd: "build", item, cells: [[x, y, z, item?, role?]...], shape?, whole?}: place them, lowest first, otherwise
 // in the order given (a bridge: from the near end out, sneaking at the edge). A cell's own item (a wall
 // block) is used instead of `item`; role is a walled bridge's deck | side | wall. Answers at once; then
 // {type: "build_done", reason, placed: [cells as given], left} (reason: done | out_of_blocks | stuck | fell | stopped | hurt | died | error)
+// A bridge carried on sends only the cells left, and `whole`, all of its cells: where he stands for
+// each comes from the whole bridge (from the cells left alone he lost the line and placed from the water).
 // (Blocks from the storage chest are fetched first with "withdraw": the brain hops him there and back.)
 function startBuild (msg) {
   if (steve.errand) return { ok: false, message: `already ${describe(steve.errand)}` }
@@ -175,14 +179,15 @@ function startBuild (msg) {
   become('working')
   console.log(`[body] building: ${cells.length} ${item}`)
   const bridge = BRIDGES.has(msg.shape) && cells.length > 0
-  runBuild(steve.errand, cells, placed, bridge ? cells[0].y : null)
+  const whole = bridge && Array.isArray(msg.whole) ? toCells(msg.whole, item) : cells
+  runBuild(steve.errand, cells, placed, bridge ? whole[0].y : null, whole)
     .catch((err) => finishErrand('error', { error: err.message }))
     .finally(() => { if (bridge) bridging(false); steve.bot.setControlState('sneak', false) })
   return { ok: true, message: `building with ${cells.length} ${item.replace(/_/g, ' ')}` }
 }
 
-async function runBuild (e, cells, placed, deckY) {
-  if (deckY !== null) return runBridge(e, cells, placed, deckY)
+async function runBuild (e, cells, placed, deckY, whole = cells) {
+  if (deckY !== null) return runBridge(e, cells, placed, deckY, whole)
   // Bottom row first, so each block has the one below it (or the one beside it) to go against;
   // otherwise as given (the sort keeps the order of equals: a bridge goes from the near end out).
   let todo = [...cells].sort((a, b) => a.y - b.y)
@@ -206,8 +211,8 @@ async function runBuild (e, cells, placed, deckY) {
 // A bridge goes strictly from the near end out, each block placed from on top of the one before
 // (the bank for the first), sneaking. Never out of order: with the ordinary placing, a block he
 // couldn't reach was skipped and the next one went against the far side, the wrong end.
-async function runBridge (e, cells, placed, deckY) {
-  const centers = cells.filter((c) => c.role === 'deck')
+async function runBridge (e, cells, placed, deckY, whole = cells) {
+  const centers = whole.filter((c) => c.role === 'deck')
   // To the bank first, the ordinary way: he may be up a slope from it, further down than the
   // bridge's moves allow (he stood two blocks above it and never got there).
   const bank = centers.length && behind(centers[0], centers)
@@ -311,7 +316,8 @@ function offTheEdge (cells, deckY) {
 // water. What falls in he gathers from the bank at the end, where he can.
 // Only blocks that are still his material; anything changed since is left alone. (The brain puts
 // the ones that came from the storage chest back with "deposit".)
-// -> {type: "build_done", undo: true, reason, removed: [cells as given], left, picked (of all its blocks)}
+// -> {type: "build_done", undo: true, reason, removed: [cells as given], left, picked (of all its blocks),
+//    picked_by: {item: n} (walls apart from the deck's blocks)}
 function startUnbuild (msg) {
   if (steve.errand) return { ok: false, message: `already ${describe(steve.errand)}` }
   const item = String(msg.item || '')
@@ -324,12 +330,14 @@ function startUnbuild (msg) {
   }
   const removed = []
   const before = count(items)
+  const beforeBy = Object.fromEntries(items.map((n) => [n, count([n])]))
   steve.errand = {
     item, items, targets: new Set(items), stop: null, doing: 'taking down a build',
     report: (reason, extra) => {
       const picked = Math.max(0, count(items) - before)
+      const pickedBy = Object.fromEntries(items.map((n) => [n, Math.max(0, count([n]) - beforeBy[n])]))
       console.log(`[body] took down ${removed.length} of ${cells.length}, picked up ${picked}: ${reason}`)
-      emit({ type: 'build_done', undo: true, reason, removed: removed.map((c) => c.raw), left: cells.length - removed.length, picked, ...extra })
+      emit({ type: 'build_done', undo: true, reason, removed: removed.map((c) => c.raw), left: cells.length - removed.length, picked, picked_by: pickedBy, ...extra })
     }
   }
   become('working')

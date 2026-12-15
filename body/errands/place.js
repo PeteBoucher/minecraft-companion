@@ -9,7 +9,11 @@ const { withTimeout } = require('../util')
 const FREE = new Set(['air', 'cave_air', 'water', 'lava', 'short_grass', 'tall_grass', 'fern', 'large_fern', 'dead_bush',
   'snow', 'dandelion', 'poppy', 'blue_orchid', 'allium', 'azure_bluet', 'red_tulip', 'orange_tulip', 'white_tulip',
   'pink_tulip', 'oxeye_daisy', 'cornflower', 'lily_of_the_valley', 'pink_petals', 'wildflowers', 'leaf_litter',
-  'bush', 'short_dry_grass', 'tall_dry_grass', 'firefly_bush'])
+  'bush', 'short_dry_grass', 'tall_dry_grass', 'firefly_bush',
+  // water plants are water to a builder (kelp at the surface ended a bridge early, as if it were the far bank)
+  'kelp', 'kelp_plant', 'seagrass', 'tall_seagrass', 'bubble_column'])
+const WATERY = new Set(['water', 'kelp', 'kelp_plant', 'seagrass', 'tall_seagrass', 'bubble_column'])
+const KELP = new Set(['kelp', 'kelp_plant']) // not replaceable: broken (instantly) before a block goes there
 
 function isFree (pos) {
   const b = steve.bot.blockAt(pos)
@@ -44,6 +48,8 @@ async function placeBlockAt (cell, item) {
 async function placeFromAbove (ref, cell, item, stand = ref) {
   try {
     await withTimeout(steve.bot.pathfinder.goto(new goals.GoalBlock(stand.x, stand.y + 1, stand.z)), 20000)
+    const there = steve.bot.blockAt(cell)
+    if (there && KELP.has(there.name)) await steve.bot.dig(there, true)
     const block = steve.bot.inventory.items().find((i) => i.name === item)
     if (!block) return false
     await steve.bot.equip(block, 'hand')
@@ -56,4 +62,4 @@ async function placeFromAbove (ref, cell, item, stand = ref) {
   }
 }
 
-module.exports = { FREE, isFree, placeBlockAt, placeFromAbove }
+module.exports = { FREE, WATERY, isFree, placeBlockAt, placeFromAbove }

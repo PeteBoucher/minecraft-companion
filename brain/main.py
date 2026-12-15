@@ -80,7 +80,7 @@ async def run() -> None:
     gather_book = GatherBook.load()
     errands = Errands(gather_book, ErrandStore(), link, game, call=roster.call)
     builds = Builds(BuildStore(), link, game, call=roster.call, can_gather=lambda item: gather_book.find(item) is not None,
-                    storage=errands.storage_chest)
+                    storage=errands.storage_chest, errand_out=lambda: errands.current is not None)
     toolbox = Toolbox(link, game, knowledge, call=roster.call, quests=quests, adventures=adventures, bag=Bag(),
                       recipes=Recipes.load(), wiki=Wiki(), errands=errands, builds=builds)
     builds.connect(come_to=lambda player: toolbox.run("come_to", {"player": player}, player))

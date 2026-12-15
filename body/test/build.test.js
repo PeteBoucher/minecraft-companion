@@ -159,3 +159,13 @@ test('a hollow roofed over (under a path, a cave) is no gap to bridge', () => {
   for (let x = 1; x <= 8; x++) w.set(x, 65, 0, 'dirt').set(x, 66, 0, 'dirt_path') // the ground goes on above it
   assert.match(planBridge(start, 'east').error, /no gap just ahead/)
 })
+
+test('kelp up to the surface or a lily pad on it is still river, not the far bank', () => {
+  // Review: kelp reaching the surface 4 blocks out ended the bridge there, over open water.
+  const w = river(fakeWorld().ground())
+  w.set(4, 64, 0, 'kelp').set(4, 63, 0, 'kelp_plant')
+  w.set(2, 65, 0, 'lily_pad') // floating above the water: no roof
+  const { cells, error } = planBridge(start, 'east')
+  assert.equal(error, undefined)
+  assert.deepEqual(at(cells), ['1,64,0', '2,64,0', '3,64,0', '4,64,0', '5,64,0'])
+})
