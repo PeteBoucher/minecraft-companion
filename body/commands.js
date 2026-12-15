@@ -23,11 +23,24 @@
 //                    (+ trees, planted, unplanted for trees)
 //                    (reason: done | none_left | need_tool (+block) | hurt | full | night | dark | died | stopped | error)
 //                  {id, cmd: "stop_work"} end the errand (so does any move command)
-//                  {id, cmd: "deposit", x, y, z, items: [names]} walk to that chest and put those items in
+//                  {id, cmd: "deposit", x, y, z, items: [names], limit?: {name: n}} walk to that chest and put those
+//                    items in (no more than n of a limited one); reason "far" if it's not near him
+//                  {id, cmd: "withdraw", x, y, z, item, count} walk to that chest and take up to `count` of `item`
+//                    (blocks for a build) -> {took}; reason "far" if it's not near him
 //                  {id, cmd: "look_target", username} -> the chest or barrel the player is looking at, as `block`
 //                  {id, cmd: "craft", items: [names], x?, y?, z?} walk to a crafting table (that one, or the
 //                    nearest) and make the first of these he can, crafting the parts too (logs -> planks -> sticks)
 //                    -> {ok, item} or {ok: false, reason: no_table | far | missing, table?}
+//                  {id, cmd: "make", item, from, count} make at least count of item (wall blocks) from `from` at
+//                    the nearest stonecutter (any number), else crafting table (in batches)
+//                    -> {ok, made, at} or {ok: false, reason: no_table | far | missing}
+//                  {id, cmd: "plan_build", shape: "wall" | "bridge" | "walled_bridge", username, length, height} ->
+//                    the blocks it would take, from just in front of the player, the way they face: {way, cells, blocked}
+//                    (a walled bridge's cells are [x, y, z, null, role], and workstation: where he'd make the walls)
+//                  {id, cmd: "build", item, cells} place them (only into empty space); answers at once, then
+//                    {type: "build_done", reason, placed: [cells], left}
+//                  {id, cmd: "unbuild", item, cells} take those blocks down and pick them up; refuses without
+//                    the tool that harvests them (reason: need_tool); then {type: "build_done", undo: true, reason, removed, left}
 //   When a creeper blows up near him and he's free, he fills the crater with dirt, then
 //   {type: "crater", reason, placed, left, username} (reason: done | no_dirt | out_of_dirt | nothing_to_fill |
 //   stuck | stopped | hurt | died | error; username: who he was with, if anyone)
@@ -38,8 +51,10 @@
 const steve = require('./steve')
 const { comeTo, defend, follow, guard, nearbyMobs, show, stay } = require('./buddy')
 const { useDoorOnRequest } = require('./doors')
+const { planBuild, startBuild, startUnbuild } = require('./errands/build')
 const { craft } = require('./errands/craft')
-const { deposit } = require('./errands/deposit')
+const { make } = require('./errands/make')
+const { deposit, withdraw } = require('./errands/deposit')
 const { callOffErrand, startErrand, stopErrand } = require('./errands/index')
 const { startGesture } = require('./gestures')
 const { emit } = require('./link')
@@ -52,7 +67,12 @@ const COMMANDS = {
   gather: startErrand,
   stop_work: stopErrand,
   deposit,
+  withdraw,
   craft,
+  make,
+  plan_build: planBuild,
+  build: startBuild,
+  unbuild: startUnbuild,
   look_target: lookTarget,
   scout,
   door: useDoorOnRequest,

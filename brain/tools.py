@@ -15,6 +15,7 @@ from .recipes import Recipes
 from .wiki import Wiki
 from .knowledge import Knowledge
 from .adventures import AdventureMaster
+from .builds import Builds
 from .errands import Errands
 from .quests import QuestMaster
 
@@ -132,6 +133,24 @@ def tool_schemas(knowledge: Knowledge) -> list[dict]:
            "or told to stay (carry on, get back to work, keep going with the errands)."),
         fn("forget_errands", "Steve should forget the errands waiting in his queue (forget the errands, never mind "
            "the rest, clear your list)."),
+        fn("plan_build", "A player asks Steve to build something (build a wall here, make a cobblestone wall 10 long, "
+           "build a bridge across the river). He works out the blocks and asks before building anything.",
+           {"shape": {"type": "string", "enum": ["wall", "bridge", "plain_bridge"],
+                      "description": "bridge: 3 wide with walls along the sides; plain_bridge: 1 block wide, no walls "
+                                     "(only if they say plain, simple or narrow)"},
+            "length": {"type": "integer", "description": "A wall: how long, in blocks (8 if they don't say; at most 32). "
+                                                        "A bridge goes as far as the other side by itself"},
+            "height": {"type": "integer", "description": "A wall: how high, in blocks (2 if they don't say; at most 4)"},
+            "material": {"type": "string", "description": "What to build it from, in their words (cobblestone, oak planks, bricks)"}},
+           ["shape"]),
+        fn("confirm_build", "The speaker says yes to the build Steve just described (yes, go ahead, build it, do it).",
+           {"now": {"type": "boolean", "description": "True if they want it built now with the blocks he has, as far "
+                                                      "as they go (build what you've got), not gathered for first"}}),
+        fn("cancel_build", "The speaker says no to the build Steve just described (no, don't, never mind)."),
+        fn("gather_for_build", "The speaker tells Steve to gather the blocks for the build he described first "
+           "(get the cobblestone first, gather what you need, go get more blocks)."),
+        fn("undo_build", "Take down the last thing Steve built and pick the blocks back up (take that down, remove "
+           "the wall, undo that)."),
         fn("set_storage_chest", "The speaker shows Steve the chest to store things in (this is the storage chest, "
            "put stuff in this chest from now on)."),
     ]
@@ -149,7 +168,7 @@ class Toolbox:
     def __init__(self, body: Body, game: Game, knowledge: Knowledge, call: Callable[[str], str] = lambda n: n,
                  quests: QuestMaster | None = None, adventures: AdventureMaster | None = None,
                  clock: Callable[[], float] = time.monotonic, bag: Bag | None = None, recipes: Recipes | None = None,
-                 wiki: Wiki | None = None, errands: Errands | None = None):
+                 wiki: Wiki | None = None, errands: Errands | None = None, builds: Builds | None = None):
         self._body, self._game, self._knowledge, self._call, self._clock = body, game, knowledge, call, clock
         self._behind_since: float | None = None
         self._bag = bag or Bag(path=None, clock=clock)
@@ -158,6 +177,7 @@ class Toolbox:
         self._quests = quests
         self._adventures = adventures
         self._errands = errands
+        self._builds = builds
         self._last_locate: dict[str, float] = {}
         self._wants_coords = False
         self._last_move: tuple[str, str] | None = None
@@ -207,8 +227,8 @@ class Toolbox:
         """Steve's leash: if the player he's with got far ahead (sprinting, a boat, a portal, a cliff he
         can't climb), teleport next to them instead of waiting to be called."""
         player = self.following()
-        if player is None or await self._game.check_player(player) is None:
-            self._behind_since = None
+        if player is None or (self._builds and self._builds.busy) or await self._game.check_player(player) is None:
+            self._behind_since = None  # building (or fetching blocks for it) he's off the leash
             return None
         (bot_dim, bot_pos), dim, pos = await self._game.bot_where(), await self._game.dimension(player), \
             await self._game.position(player)
@@ -513,6 +533,70 @@ class Toolbox:
         if (player := await self._game.check_player(asker)) is None:
             return _fail("couldn't find the speaker")
         return await self._errands.set_storage(player)
+
+    # ---- building ----
+
+    async def _builder(self, asker: str) -> tuple[Builds | None, str | None, dict | None]:
+        if self._builds is None:
+            return None, None, _fail("building isn't available right now")
+        if (player := await self._game.check_player(asker)) is None:
+            return None, None, _fail("couldn't find the speaker")
+        return self._builds, player, None
+
+    async def _tool_plan_build(self, args: dict, asker: str) -> dict:
+        builds, player, failed = await self._builder(asker)
+        if failed:
+            return failed
+        try:
+            length, height = int(args.get("length") or 8), int(args.get("height") or 2)
+        except (TypeError, ValueError):
+            length, height = 8, 2
+        return await builds.plan(player, str(args.get("shape") or "wall"), length, height, str(args.get("material") or ""),
+                                 way=args.get("way"))
+
+    async def _tool_confirm_build(self, args: dict, asker: str) -> dict:
+        builds, player, failed = await self._builder(asker)
+        if failed:
+            return failed
+        result = await builds.confirm(player, now=bool(args.get("now")))
+        if result.get("gather"):
+            return await self._gather_for(player, result)
+        if result["ok"]:
+            self._last_move = None  # building: no leash back to anyone until he's done
+        return result
+
+    async def _gather_for(self, player: str, need: dict) -> dict:
+        """Off to gather a build's missing blocks; he keeps them, and the build carries on when he's back."""
+        item, count = need["gather"]
+        if self._errands is None:
+            return {"ok": True, "message": f"{need['message']}. But errands aren't available right now: the build "
+                                           f"waits until someone gives him {count} more"}
+        started = await self._errands.start(player, item, count, "build")
+        if not started["ok"]:
+            return {"ok": True, "message": f"Steve can't go gathering ({started['message']}): the build waits until "
+                                           f"someone gives him {count} {item.replace('_', ' ')}"}
+        self._last_move = None
+        return {"ok": True, "message": f"{need['message']}. {started['message']}"}
+
+    async def _tool_gather_for_build(self, args: dict, asker: str) -> dict:
+        builds, player, failed = await self._builder(asker)
+        if failed:
+            return failed
+        need = await builds.gather_first(player)
+        return await self._gather_for(player, need) if need.get("gather") else need
+
+    async def _tool_cancel_build(self, args: dict, asker: str) -> dict:
+        builds, player, failed = await self._builder(asker)
+        return failed or await builds.cancel(player)
+
+    async def _tool_undo_build(self, args: dict, asker: str) -> dict:
+        builds, player, failed = await self._builder(asker)
+        if failed:
+            return failed
+        result = await builds.undo(player)
+        if result["ok"]:
+            self._last_move = None
+        return result
 
     # ---- challenges ----
 

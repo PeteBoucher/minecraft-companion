@@ -39,6 +39,7 @@ class Event:
     kind: str  # "done" or "progress" (the buddy adds "hint" and "returned")
     message: str  # a note for Steve's reply
     say: str = ""  # an exact line to post after it
+    plain: bool = False  # say only the exact line, without the model's reply
 
 
 def kill_objective(mob: str) -> str:

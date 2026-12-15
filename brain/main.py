@@ -17,6 +17,7 @@ from .link import BodyLink
 from .llm import Llm
 from .adventures import AdventureBook, AdventureMaster, AdventureStore
 from .buddy import Buddy
+from .builds import BuildStore, Builds, answer, asked_way, bridge_shape, carry_on_answer
 from .errands import ErrandStore, Errands, GatherBook
 from .players import Roster
 from .quests import Event, QuestBook, QuestMaster, QuestStore
@@ -30,6 +31,7 @@ log = logging.getLogger("brain")
 PLAYER_COOLDOWN_S = 3.0
 BODY_TOOLS = {"come_to", "follow", "stay", "use_door"}
 ERRAND_TOOLS = {"gather", "errand_status", "set_storage_chest", "carry_on_errands", "forget_errands"}
+BUILD_TOOLS = {"plan_build", "confirm_build", "cancel_build", "gather_for_build", "undo_build"}
 CHALLENGE_TOOLS = {"start_challenge", "check_challenge", "give_up_challenge",
                    "start_adventure", "adventure_status", "invite_to_adventure", "leave_adventure"}
 STARTS_HELPING = {"start_challenge", "start_adventure"}  # Steve follows the asker and scouts for them
@@ -75,9 +77,14 @@ async def run() -> None:
     quests = QuestMaster(quest_book, QuestStore(), game, call=roster.call)
     adventures = AdventureMaster(AdventureBook.load(quest_book.challenges), AdventureStore(), game, call=roster.call,
                                  compose=llm.compose_adventure)
-    errands = Errands(GatherBook.load(), ErrandStore(), link, game, call=roster.call)
+    gather_book = GatherBook.load()
+    errands = Errands(gather_book, ErrandStore(), link, game, call=roster.call)
+    builds = Builds(BuildStore(), link, game, call=roster.call, can_gather=lambda item: gather_book.find(item) is not None,
+                    storage=errands.storage_chest, errand_out=lambda: errands.current is not None)
     toolbox = Toolbox(link, game, knowledge, call=roster.call, quests=quests, adventures=adventures, bag=Bag(),
-                      recipes=Recipes.load(), wiki=Wiki(), errands=errands)
+                      recipes=Recipes.load(), wiki=Wiki(), errands=errands, builds=builds)
+    builds.connect(come_to=lambda player: toolbox.run("come_to", {"player": player}, player))
+    errands.build_with(builds.gathered)
     errands.connect(come_to=lambda player: toolbox.run("come_to", {"player": player}, player),
                     give_back=toolbox.give_back, keep=toolbox.keep)
     buddy = Buddy(quests, link, game, toolbox.following, call=roster.call, give_back=toolbox.give_back,
@@ -137,18 +144,35 @@ async def run() -> None:
             try:
                 notes: list[str] = []  # this turn's facts, handed to the persona with the question
                 exact: list[str] = []  # fixed lines posted after Steve's reply (challenge details)
-                for name, args in await llm.decide(line, tools):
+                plain_results: list[dict] = []
+                said = line.split(": ", 1)[-1]
+                if builds.waiting_for_yes(asker) and (yes_or_no := answer(said)):  # no need to ask the model
+                    chosen = [("confirm_build", {"now": True}) if yes_or_no == "build_now" else (yes_or_no, {})]
+                elif builds.waiting_for_blocks(asker) and (go := carry_on_answer(said)):  # "ok start the wall"
+                    chosen = [(go, {})]
+                else:
+                    chosen = await llm.decide(line, tools)
+                for name, args in chosen:
+                    if name == "plan_build":  # "a plain bridge": the model doesn't always say so
+                        args["shape"] = bridge_shape(said, str(args.get("shape") or "wall"))
+                        args["way"] = asked_way(said)  # "a bridge to the north", else the way they face
                     if isinstance(args.get("player"), str):
                         args["player"] = roster.resolve(args["player"])
                         if name in BODY_TOOLS and args["player"] not in humans and not roster.knows(args["player"]):
                             args["player"] = asker  # a typo like "follow mw steve": they meant themselves
                     result = await toolbox.run(name, args, asker, wants_coords=bool(WANTS_COORDS.search(line)))
+                    if name in BUILD_TOOLS and result.get("plain"):
+                        plain_results.append(result)
                     log.info("tool %s(%s) -> %s", name, args, result)
                     if name in STARTS_HELPING and result["ok"]:
                         buddy.started(asker)
                     if name in BODY_TOOLS:
                         outcome = "done" if result["ok"] else "FAILED"
                         notes.append(f"Your body: {name} {outcome}, {result['message']}.")
+                    elif name in BUILD_TOOLS:
+                        notes.append(f"Building: {'' if result['ok'] else 'FAILED, '}{result['message']}. {ERRAND_HOW}")
+                        if result.get("say"):  # his question, word for word
+                            exact.append(result["say"])
                     elif name in ERRAND_TOOLS:
                         notes.append(f"Errand: {'' if result['ok'] else 'FAILED, '}{result['message']}. {ERRAND_HOW}")
                     elif name in CHALLENGE_TOOLS:
@@ -162,7 +186,9 @@ async def run() -> None:
                         notes.append(f"Looked up: {result['message']}.")
                     else:
                         notes.append(f"Lookup didn't work: {result['message']}.")
-                raw = await llm.reply(history.messages(), notes, roster.call(asker))
+                # Routine build news is said word for word, without the model's take on it.
+                plain = bool(chosen) and all(r.get("plain") for r in plain_results) and len(plain_results) == len(chosen)
+                raw = "" if plain else await llm.reply(history.messages(), notes, roster.call(asker))
                 raw = drop_made_up_coords(raw, " ".join(notes))
                 for note in notes:  # keep them for later turns, in the asker's turn
                     history.lookup(note)
@@ -184,7 +210,7 @@ async def run() -> None:
             return
         # Remember only what players actually saw, minus the fixed quest lines: seeing those in
         # history, the model started copying them ("New quest for Alex: complete!").
-        history.steve_said(" ".join(spoken) or "(posted the quest details)")
+        history.steve_said(" ".join(spoken) or "(posted the details)")
         log.info("Steve said: %s", " | ".join(chunks))
         last_spoke[0] = time.monotonic()
         for chunk in chunks:
@@ -207,12 +233,14 @@ async def run() -> None:
                          f"Here, {who}, this is for you!"),
             "adventure": (f"{who}'s adventure moved on", ADVENTURE_HOW, "Onward, adventurers!"),
             "errand": (f"News about Steve's errand for {who}", ERRAND_HOW, f"Errand news, {who}!"),  # done, or the next one starting
+            "build": (f"News about what Steve was building for {who}", ERRAND_HOW, f"All done, {who}!"),
         }[event.kind]
-        label = {"returned": "Items", "adventure": "Adventure", "errand": "Errand"}.get(event.kind, "Challenge")
+        label = {"returned": "Items", "adventure": "Adventure", "errand": "Errand", "build": "Building"}.get(event.kind, "Challenge")
         async with speaking:
             history.note(happened)
             try:
-                raw = await llm.reply(history.messages(), [f"{label}: {event.message} {how}".strip()], who)
+                raw = "" if event.plain and event.say else \
+                    await llm.reply(history.messages(), [f"{label}: {event.message} {how}".strip()], who)
             except Exception:
                 log.exception("LLM call failed")
                 raw = fallback
@@ -246,9 +274,12 @@ async def run() -> None:
                     log.info("leash -> %s", caught_up)
                 if await game.feed_bot():
                     log.info("Steve had a snack")
-                for started in await errands.tick():
+                for started in ([] if builds.busy else await errands.tick()):  # the queue waits for a build
                     log.info("errand: %s", started.message)
                     await announce(started)
+                for resumed in ([] if errands.busy else await builds.tick()):  # a build that waited for blocks
+                    log.info("build: %s", resumed.message)
+                    await announce(resumed)
             except Exception:
                 log.exception("leash check failed")
             try:
@@ -273,6 +304,14 @@ async def run() -> None:
                     await announce(event)
             except Exception:
                 log.exception("challenge check failed")
+
+    async def finish_build(event: dict) -> None:
+        try:
+            for done in await builds.on_body(event):
+                log.info("build: %s", done.message)
+                await announce(done)
+        except Exception:
+            log.exception("finishing the build failed")
 
     async def finish_errand(event: dict) -> None:
         try:
@@ -331,6 +370,9 @@ async def run() -> None:
             if addressed and now - last_answered.get(user, 0) >= PLAYER_COOLDOWN_S:
                 last_answered[user] = now
                 asyncio.create_task(respond(user, f"{user}: {message}", user if kind == "whisper" else None))
+        elif kind == "build_done":
+            log.info("%s: %s", kind, {k: (len(v) if isinstance(v, list) else v) for k, v in event.items() if k != "type"})
+            asyncio.create_task(finish_build(event))
         elif kind in ("errand_progress", "errand_done"):
             log.info("%s: %s", kind, {k: v for k, v in event.items() if k != "type"})
             asyncio.create_task(finish_errand(event))
@@ -347,7 +389,7 @@ async def run() -> None:
             asyncio.create_task(reset_sleep(game))
         elif kind == "goal_reached":
             history.note("Steve arrived where he was walking to")
-        elif kind == "path_failed" and not errands.busy:  # on an errand he finds his own way
+        elif kind == "path_failed" and not errands.busy and not builds.busy:  # out working he finds his own way
             asyncio.create_task(recover_path(toolbox, link, history))
         elif kind == "spawn":
             log.info("body %s as %s", "respawned" if event.get("respawn") else "spawned", user)

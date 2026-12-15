@@ -53,6 +53,9 @@ DECIDE_PROMPT = (
     "- Sends Steve to gather, dig, chop, collect or fetch a resource for them (get me 20 sand, go dig some dirt, chop some wood): gather. "
     "Asks what Steve is busy doing on his errand or what's in his queue: errand_status. Shows Steve the chest to store things in: set_storage_chest. "
     "Tells Steve to carry on with his errands: carry_on_errands. Tells him to forget the waiting errands: forget_errands.\n"
+    "- Asks Steve to build a wall or a bridge (a bridge has walls; a plain bridge is 1 block wide): plan_build (he describes it and asks first). Says yes to the build he described: "
+    "confirm_build; says no: cancel_build; says to gather the blocks for it first: gather_for_build. Asks him to take down what he built: undo_build. Steve can't craft things "
+    "for players (torches, tools, beds): say so instead of sending him to gather.\n"
     "The speaker is the name at the start of the line; use them as the player unless they name someone else. "
     "Call as few tools as needed. If the line needs none of these, call no tool and reply with the single word: none"
 )

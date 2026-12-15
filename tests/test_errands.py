@@ -337,6 +337,44 @@ def test_any_wood_counts_every_kind_and_hands_them_all_over():
     assert "planted 1 sapling" in message and "no sapling to plant for 1" in message
 
 
+def test_blocks_gathered_for_a_build_are_kept_to_build_with():
+    errands, rcon, clock, moves, given = make()
+    assert run(errands.start("BuilderAlex", "sand", 5, "build"))["ok"]
+    [done] = run(errands.on_body(DONE_SAND))
+    assert given == [] and "keeps them to build with" in done.message
+
+
+def test_the_end_of_a_gather_for_a_build_goes_to_the_build():
+    errands, rcon, clock, moves, given = make()
+    told = []
+
+    async def gathered(player, summary, called_back):
+        told.append((player, summary, called_back))
+        return []
+
+    errands.build_with(gathered)
+    assert run(errands.start("BuilderAlex", "sand", 8, "build"))["ok"]
+    run(errands.on_body({"type": "errand_done", "reason": "none_left", "item": "sand", "got": 0, "want": 8}))
+    assert told and told[0][0] == "BuilderAlex" and told[0][1].startswith("found none because")
+    assert told[0][2] is False and given == []
+
+
+def test_called_back_from_a_gather_for_a_build_he_keeps_the_blocks():
+    """Playtest: "come here" mid-gather handed over the wall's 21 cobblestone with the 4 he'd gathered."""
+    errands, rcon, clock, moves, given = make()
+    told = []
+
+    async def gathered(player, summary, called_back):
+        told.append(called_back)
+        return []
+
+    errands.build_with(gathered)
+    run(errands.start("BuilderAlex", "sand", 8, "build"))
+    run(errands.recall("BuilderAlex"))  # "come here"
+    run(errands.on_body({"type": "errand_done", "reason": "stopped", "item": "sand", "got": 4, "want": 8}))
+    assert told == [True] and given == []
+
+
 def test_tree_logs_go_in_the_chest_together():
     body = FakeBody({"deposit": {"ok": True, "message": "put 9 oak log, 5 birch log in the storage chest"}})
     errands, *_ = make({"data get entity Steve Inventory": LOGS}, body=body, storage=(1, 64, 2))
