@@ -310,8 +310,20 @@ def test_steve_jokes_about_his_own_defeat_instead_of_comforting_himself():
     reactions, _, _ = make()
     reactions.on_body({"type": "death", "username": "Steve", "text": "Steve was shot by Skeleton"})
     got = run(reactions.tick({SAM}))
-    assert got[0].fact.startswith("You (Steve) were just defeated (Steve was shot by Skeleton) and respawned")
-    assert "joke" in got[0].how and got[0].say == ""
+    assert got[0].fact.startswith("You (Steve) just died: Steve was shot by Skeleton. You respawned at your bed")
+    assert "what got you" in got[0].how and got[0].say == ""
+
+
+def test_steve_dying_drops_his_badly_hurt_line():
+    # Overnight: "badly hurt", dead seconds later, then a nonsense line about being hurt.
+    reactions, _, clock = make()
+    reactions.on_body({"type": "hurt", "health": 8})
+    reactions.on_body({"type": "death", "username": "Steve", "text": "Steve was slain by Phantom"})
+    got = run(reactions.tick({SAM}))
+    assert facts(got) == ["You (Steve) just died: Steve was slain by Phantom. You respawned at your bed (or the world "
+                          "spawn if you have none); you'll be back with the players soon"]
+    clock.now += 100
+    assert run(reactions.tick({SAM})) == []
 
 
 def test_steve_says_when_he_backs_off_hurt():

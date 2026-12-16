@@ -752,3 +752,56 @@ def test_told_to_stay_while_he_waits_for_torches_he_stays_until_carry_on():
     assert "once he has what it needs" in errands.carry_on()["message"]
     [resumed] = run(errands.tick())
     assert resumed.player == "BuilderAlex" and errands.busy
+
+
+DIRT = 'Steve has the following entity data: [{count: %d, Slot: 0b, id: "minecraft:dirt"}]'
+
+
+def test_only_tall_trees_left_he_asks_for_dirt_to_climb_and_goes_back_with_it():
+    body = FakeBody()
+    errands, rcon, *_ = make({"data get entity Steve Inventory": NOTHING}, body=body)
+    kept = []
+    errands.connect(errands._come_to, errands._give_back, keep=kept.extend)
+    assert run(errands.start("BuilderAlex", "logs", 16, "me"))["ok"]
+    [done] = run(errands.on_body({"type": "errand_done", "reason": "none_left", "item": "oak_log", "got": 0,
+                                  "want": 16, "climb_need": 22}))
+    assert "22 blocks" in done.message and "dirt, stone, gravel" in done.message and "too tall" in done.message
+    rcon.answers["data get entity Steve Inventory"] = DIRT % 10
+    assert run(errands.tick()) == [], "not enough to climb on"
+    rcon.answers["data get entity Steve Inventory"] = DIRT % 30  # dropped at his feet
+    [resumed] = run(errands.tick())
+    assert resumed.player == "BuilderAlex" and errands.busy
+    cmd, params = body.requests[-1]
+    assert cmd == "gather" and params["count"] == 16 and params["how"] == "tree"
+    assert "dirt" in kept
+
+
+def test_a_body_restart_ends_the_errand_and_the_queue_goes_on():
+    body = FakeBody()
+    errands, *_ = make(body=body)
+    assert run(errands.start("BuilderAlex", "sand", 20, "me"))["ok"]
+    assert "queue" in run(errands.start("BuilderAlex", "sand", 5, "me"))["message"]
+    errands.lost()
+    assert not errands.busy
+    assert run(errands.tick()) == [], "not until the body is back in the world"
+    errands.spawned()
+    [started] = run(errands.tick())
+    assert errands.busy and body.requests[-1][1]["count"] == 5
+
+
+def test_busy_filling_a_crater_the_errand_waits_in_the_queue():
+    busy = {"ok": False, "reason": "busy", "message": "already filling a creeper crater"}
+    body = FakeBody({"gather": [busy, busy, {"ok": True, "message": "off"}, {"ok": True, "message": "off"}]})
+    errands, _, clock, *_ = make(body=body)
+    result = run(errands.start("BuilderAlex", "sand", 8, "me"))
+    assert result["ok"] and "filling a creeper crater first" in result["message"] and "queue" in result["message"]
+    assert not errands.busy
+    assert run(errands.tick()) == [], "not straight away"
+    clock.now += 11
+    assert run(errands.tick()) == [], "still busy: nothing said, still queued"
+    assert [q.request.count for q in errands._store.queue()] == [8]
+    run(errands.start("BuilderAlex", "sand", 3, "me"))  # another while it waits: behind it
+    assert [q.request.count for q in errands._store.queue()] == [8, 3]
+    clock.now += 11
+    [started] = run(errands.tick())
+    assert errands.busy and "next errand" in started.message

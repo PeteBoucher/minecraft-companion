@@ -2,7 +2,7 @@ const { test } = require('node:test')
 const assert = require('node:assert/strict')
 const { Vec3 } = require('vec3')
 const { fakeWorld } = require('./fake-world')
-const { behind, facing, footing, offTheEdge, planBridge, planWall, toCells, withWalls } = require('../errands/build')
+const { behind, columnsOf, facing, footing, offTheEdge, pillarFor, planBridge, planWall, tallWall, toCells, withWalls } = require('../errands/build')
 
 const at = (cells) => cells.map((c) => `${c.x},${c.y},${c.z}`)
 const start = new Vec3(0.5, 65, 0.5) // a player standing on the ground at 0, 0
@@ -168,4 +168,63 @@ test('kelp up to the surface or a lily pad on it is still river, not the far ban
   const { cells, error } = planBridge(start, 'east')
   assert.equal(error, undefined)
   assert.deepEqual(at(cells), ['1,64,0', '2,64,0', '3,64,0', '4,64,0', '5,64,0'])
+})
+
+test('a wall 8 high: rows 1 and 2 from the ground, the rest from on top, up a pillar where they stood', () => {
+  fakeWorld().ground()
+  const { cells, length, cut, climb } = tallWall(start, 'east', 5, 8)
+  assert.equal(cells.length, 40)
+  assert.equal(length, 5)
+  assert.equal(cut, null)
+  assert.equal(cells.filter((c) => c.high).length, 30, 'rows 3 to 8')
+  assert.equal(climb, 7, 'his feet level with the top row')
+})
+
+test('a tall wall stops where the ground steps more than 1: on top he could not walk on', () => {
+  const w = fakeWorld().ground()
+  w.set(3, 65, 0, 'dirt') // a step of 1: fine
+  w.set(4, 65, 0, 'dirt').set(4, 66, 0, 'dirt').set(5, 65, 0, 'dirt').set(5, 66, 0, 'dirt') // then 1 more: fine
+  w.set(6, 65, 0, 'dirt').set(6, 66, 0, 'dirt').set(6, 67, 0, 'dirt').set(6, 68, 0, 'dirt') // then 2: not
+  const { length, cut } = tallWall(start, 'east', 8, 4)
+  assert.equal(length, 5)
+  assert.equal(cut, 'steps')
+  assert.equal(tallWall(start, 'east', 8, 2).length, 8, 'a low wall just follows the ground')
+})
+
+test('a tall wall stops before something in the way, rather than leaving a gap to walk over', () => {
+  const w = fakeWorld().ground()
+  w.set(3, 67, 0, 'oak_leaves')
+  const { length, cut, cells } = tallWall(start, 'east', 6, 4)
+  assert.deepEqual([length, cut, cells.length], [2, 'in_the_way', 8])
+})
+
+test('his pillar goes where the wall starts, or at the far end if that is taken', () => {
+  const w = fakeWorld().ground()
+  const { cells } = tallWall(start, 'east', 4, 5)
+  const plan = pillarFor(cells, 5)
+  assert.deepEqual(at([plan.spot]), ['0,65,0'])
+  assert.deepEqual(plan.columns.map((c) => c.x), [1, 2, 3, 4])
+  for (let y = 65; y < 72; y++) w.set(0, y, 0, 'stone') // an earlier part of the wall
+  const far = pillarFor(cells, 5)
+  assert.deepEqual(at([far.spot]), ['5,65,0'])
+  assert.deepEqual(far.columns.map((c) => c.x), [4, 3, 2, 1], 'walked from that end')
+})
+
+test('the pillar goes at an end of the wall, whatever order its cells come in', () => {
+  // A wall built in parts (row 3 all along, then row 4 part way), reversed for taking down: the columns
+  // came out 3, 2, 1, 5, 4, and the pillar spot was inside the wall.
+  fakeWorld().ground()
+  const { cells } = tallWall(start, 'east', 5, 4)
+  const parts = [...cells.filter((c) => c.y === 67), ...cells.filter((c) => c.y !== 67)].reverse()
+  const plan = pillarFor(parts, 4)
+  assert.ok(['0,65,0', '6,65,0'].includes(at([plan.spot])[0]), `at an end, not ${plan.spot}`)
+  const xs = plan.columns.map((c) => c.x)
+  assert.ok(xs.join() === '1,2,3,4,5' || xs.join() === '5,4,3,2,1', `in order along the wall: ${xs}`)
+})
+
+test('a wall in columns, each from its bottom row', () => {
+  const w = fakeWorld().ground()
+  w.set(2, 65, 0, 'dirt')
+  const columns = columnsOf(tallWall(start, 'east', 2, 3).cells)
+  assert.deepEqual(columns.map((c) => [c.x, c.base, c.rows.size]), [[1, 65, 3], [2, 66, 3]])
 })

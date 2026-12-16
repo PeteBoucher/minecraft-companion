@@ -14,7 +14,8 @@ conventions:
     code: body/errands/torches.js
   - name: no floating tree tops
     what: I take every log of a tree, branches and all, so the leaves decay on their own, and I plant a
-      sapling where it stood.
+      sapling where it stood (four for a giant). A giant I climb on a pillar of dirt beside the trunk, cut
+      from the top down, and take the pillar away as I come down.
     code: body/errands/trees.js
   - name: fill creeper craters
     what: When a creeper blows a hole in the ground near me, I fill it back in with dirt, smoothly, as

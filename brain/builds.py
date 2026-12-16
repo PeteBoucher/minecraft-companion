@@ -36,7 +36,7 @@ WALLS = {"cobblestone": "cobblestone_wall", "stone_bricks": "stone_brick_wall", 
          "tuff_bricks": "tuff_brick_wall", "cobbled_deepslate": "cobbled_deepslate_wall",
          "deepslate_bricks": "deepslate_brick_wall"}
 TABLE_BATCH = 6  # wall blocks a crafting table makes at a time
-MAX_LENGTH, MAX_HEIGHT = 32, 4  # the body's limits too: he builds from the ground, so the top row must be in reach
+MAX_LENGTH, MAX_HEIGHT = 32, 8  # the body's limits too: rows above 2 he builds from on top of the wall
 PLAN_KEEPS_S = 300  # a described build waits this long for a yes
 WAIT_FOR_BLOCKS_S = 20 * 60  # a build he said yes to waits this long for its blocks (gathered, given or dropped)
 WOODS = ("oak", "spruce", "birch", "jungle", "acacia", "dark_oak", "mangrove", "cherry", "pale_oak", "bamboo",
@@ -57,6 +57,7 @@ WHY = {  # why a build ended early
     "need_tool": "his pickaxe broke, and by hand the blocks would break into nothing",
     "stopped": "he was called away",
     "stuck": "he couldn't reach the rest",
+    "no_climb": "he had nothing to climb on for the top rows",
     "fell": "he fell off the end (he holds sneak at the edge, but it happens)",
     "hurt": "he got hurt and backed off to heal",
     "died": "he was knocked out",
@@ -64,8 +65,13 @@ WHY = {  # why a build ended early
 }
 
 
+# Why a tall wall came out shorter than asked (he builds its rows above 2 walking along its top).
+CUT = {"steps": "after that the ground steps up or down too much for me to walk along the top",
+       "in_the_way": "after that something's in the way"}
+
 # A plain yes or no, right after Steve described a build ("finish it now" was read as "stay").
-YES = re.compile(r"^\W*(yes|yeah|yep|yup|sure|ok(ay)?|go ahead|go for it|go on|do it|build it|finish it|start|"
+# Typos too ("yyes" went to the model, which did nothing: the wall waited for a yes it had had).
+YES = re.compile(r"^\W*(y+e+s+|y+e+a+h*|ya+|yas+|yep|yup|sure|ok(ay)?|go ahead|go for it|go on|do it|build it|finish it|start|"
                  r"carry on|keep going)\b"
                  r"(?!.*\b(not|don'?t|first)\b)", re.IGNORECASE)
 # "Gather the material you need first": the model once looked in his bag instead, and the wall was
@@ -170,7 +176,8 @@ class Plan:
     ask: str = "build"  # the question it waits on: "build" it, or build what he has "now" (gathering fell short)
     wall_item: str = ""  # a walled bridge: the wall block along its sides
     station: str | None = None  # where he makes them: "stonecutter" or "crafting_table" (None: none nearby)
-    whole: list[list[int]] | None = None  # a bridge: all its cells, even once only the rest are left to build
+    whole: list[list[int]] | None = None  # all its cells, even once only the rest are left to build
+    climb_take: int = 0  # a tall wall: dirt to take from the storage chest to climb on
 
     def describe(self) -> str:
         if self.shape == "bridge":
@@ -238,6 +245,9 @@ class Body(Protocol):
     async def request(self, cmd: str, timeout: float = 5.0, **params) -> dict: ...
 
 
+CLIMB_ON = ("scaffolding", "dirt", "cobblestone", "cobbled_deepslate", "stone", "gravel", "sand")  # as the body's
+
+
 def _fail(message: str) -> dict:
     return {"ok": False, "message": message}
 
@@ -301,10 +311,12 @@ class Builds:
         cells = result["cells"]
         if shape != "wall":  # as long as the gap is: the body measured it
             length, height = int(result.get("length") or len(cells)), 1
+        else:  # a tall wall stops where he couldn't walk along its top
+            length = int(result.get("length") or length)
         if wall_item:  # each cell's block: the deck's, or the wall block
             cells = [[x, y, z, wall_item if role == "wall" else item, role] for x, y, z, _, role in cells]
         plan = Plan(player, item, shape, result["way"], length, height, cells, self._clock(), wall_item=wall_item,
-                    station=result.get("workstation"), whole=cells if shape != "wall" else None)
+                    station=result.get("workstation"), whole=cells)
         if not cells:
             return _fail(f"there's no room for a {plan.describe()} running {plan.way} from "
                          f"{self._call(player)}: something is in the way all along")
@@ -343,6 +355,33 @@ class Builds:
             ask = f"That's {n} {name}. {mine}. Shall I take {take} from the storage chest and build it?"
         else:
             ask = f"That's {n} {name}, and I have them. Shall I build it?"
+        climb = int(result.get("climb") or 0)
+        if climb:  # a tall wall: his pillar where it starts, of whatever he carries enough of
+            # Blocks the wall itself takes aren't there to climb on too (a dirt wall's dirt was counted twice)
+            spare = {k: v - (n if k == item else 0) for k, v in carrying.items()}
+            on = next((b for b in CLIMB_ON if spare.get(b, 0) >= climb), None) or next(
+                (b for b, v in spare.items() if b.endswith(("_log", "_stem")) and not b.startswith("stripped_") and v >= climb),
+                None)
+            have_dirt = max(0, spare.get("dirt", 0))
+            chest_dirt = await self._in_chest("dirt") if on is None else 0
+            if on is not None:
+                climbing = f"I climb on {climb} {on.replace('_', ' ')} for the top rows and take it away after."
+            elif have_dirt + chest_dirt >= climb:
+                plan.climb_take = climb - have_dirt
+                climbing = (f"I climb on {climb} dirt for the top rows ({plan.climb_take} from the storage chest) and "
+                            "take it away after.")
+            else:
+                del self._pending[player]
+                return {"ok": False, "say": f"For a wall {height} high I need {climb} blocks to climb on (dirt, stone, gravel, "
+                                            f"logs or scaffolding), and I haven't enough of any. Give me some and ask again, or ask for "
+                                            "a wall 2 high.",
+                        "message": "he has nothing to climb on for the top rows. That's posted right after your "
+                                   "reply, so react in one short sentence without repeating it"}
+            ask = ask.replace("Shall I", f"{climbing} Shall I", 1)
+            note += f" ({climbing.replace('I climb', 'he climbs')})"
+        if cut := CUT.get(str(result.get("cut"))):  # shorter than asked: say so before they say yes
+            ask = f"It can only be {length} long: {cut}. {ask}"
+            note += f". It's only {length} long: {cut.replace('I ', 'he ')}"
         if shape != "wall":  # which way, plainly: he once built one behind them (they'd turned to face him)
             ask = f"A {plan.describe()}, running {plan.way} from you. {ask}"
         if wall_item:  # what the count is made of
@@ -352,7 +391,9 @@ class Builds:
                      if to_make else f"{len(cells) - walls} for the deck (I have the {walls} walls already)")
             ask = ask.replace(f"That's {n} {name}", f"That's {n} {name}: {parts}", 1)
             note += f" ({parts.replace('I have', 'he has')})"
-        return {"ok": True, "say": ask,
+        # The question alone, word for word: with a reply of its own the model said "Wall's up"
+        # before the question that asked whether to build it (playtest).
+        return {"ok": True, "say": ask, "plain": True,
                 "message": f"{note} (it can be taken down again afterwards). He builds nothing until they say yes."
                            f"{ASKED}"}
 
@@ -420,11 +461,16 @@ class Builds:
         self.current = ("build", plan)
         took = 0
         try:
-            if take > 0 and (chest := self._storage()) is not None:
+            chest, hopped = self._storage(), False
+            if take > 0 and chest is not None:
                 took, hopped = await self._withdraw(chest, plan.item, take, have)
-                if hopped:  # back to the build: a walk from a far chest is too long for the pathfinder
-                    await self._back_to(plan)
-                    await asyncio.sleep(1.5)
+            if plan.climb_take and chest is not None:  # dirt to climb on, while he's at the chest
+                _, hop = await self._withdraw(chest, "dirt", plan.climb_take, await self._carrying("dirt"))
+                hopped = hopped or hop
+                plan = replace(plan, climb_take=0)  # once: what he climbs on comes back to him
+            if hopped:  # back to the build: a walk from a far chest is too long for the pathfinder
+                await self._back_to(plan)
+                await asyncio.sleep(1.5)
             if have + took == 0:
                 self.current = None
                 self._wait(plan, 0)
@@ -612,6 +658,35 @@ class Builds:
                 return []
         return []
 
+    def status(self) -> str | None:
+        """What's happening with builds, for "how's that wall coming?" (the model, knowing only that he
+        was on no errand, said the wall was finished when it was waiting for a yes)."""
+        parts = []
+        if self.current is not None:
+            kind, job = self.current
+            what = job.describe() if kind == "build" else f"{job.item.replace('_', ' ')} {job.shape.split('_')[-1]}"
+            parts.append(f"Steve is {'building' if kind == 'build' else 'taking down'} the {what} right now")
+        for player, plan in self._pending.items():
+            if self.waiting_for_yes(player):
+                parts.append(f"the {plan.describe()} for {self._call(player)} is only planned: nothing is built, it "
+                             "waits for them to say yes")
+        for player, plan in self._waiting.items():
+            if self.waiting_for_blocks(player) and player not in self._pending:
+                parts.append(f"the {plan.describe()} for {self._call(player)} waits for blocks (or 'carry on')")
+        return "; ".join(parts) or None
+
+    def lost(self) -> None:
+        """The body restarted mid-job (it forgets what it was doing): a build goes back to waiting and
+        starts again by itself (he skips what's already there); taking one down is dropped (it can be
+        asked for again). Without this he counted as busy for ever."""
+        if self.current is None:
+            return
+        kind, job = self.current
+        self.current = None
+        if kind == "build":
+            self._wait(replace(job, cells=job.whole or job.cells), -1)
+        log.info("build: the body restarted during a %s; %s", kind, "it starts again" if kind == "build" else "dropped")
+
     def waiting_for_blocks(self, player: str) -> bool:
         plan = self._waiting.get(player)
         return plan is not None and self._clock() - plan.at <= WAIT_FOR_BLOCKS_S
@@ -660,7 +735,10 @@ class Builds:
                 if built.from_chest and self._storage() is not None else "")
         return {"ok": True, "message": f"Steve is taking down the {built.item.replace('_', ' ')} he built, "
                                        f"{len(built.cells)} blocks, and picking them up{back}",
-                "say": f"Taking down the {built.item.replace('_', ' ')} {built.shape.split('_')[-1]}: {len(built.cells)} blocks.",
+                "say": f"Taking down the {built.item.replace('_', ' ')} {built.shape.split('_')[-1]}: {len(built.cells)} blocks."
+                       + ("" if (uses := result.get("uses")) is None or uses >= len(built.cells)
+                          else " I've no pickaxe that can break it, so give me one to finish it." if uses == 0
+                          else f" My pickaxe has about {uses} uses left, so give me another to finish it."),
                 "plain": True}
 
     async def on_body(self, event: dict) -> list[Event]:
@@ -702,6 +780,11 @@ class Builds:
                 self._store.keep_only(job.id, [c for c in job.cells if c not in removed],
                                       max(0, job.from_chest - returned))
                 note += f", then stopped because {WHY.get(reason, reason)}; the rest is still standing"
+            if reason == "need_tool":  # word for word: what to do about it
+                standing = len(job.cells) - len(removed)
+                return [Event(job.player, "build", note + "." + TELL, plain=True,
+                              say=f"My pickaxe broke with {standing} still standing. Give me another pickaxe and "
+                                  "say 'take it down' to finish.")]
             if reason != "done":
                 return [Event(job.player, "build", note + "." + TELL)]
             line = (f"Took down {len(removed)} {name} and picked them all up" if picked == len(removed) else

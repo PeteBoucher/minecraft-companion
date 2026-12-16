@@ -22,6 +22,7 @@ from .errands import ErrandStore, Errands, GatherBook
 from .players import Roster
 from .quests import Event, QuestBook, QuestMaster, QuestStore
 from .rcon import Rcon
+from .rest import Rest
 from .reactions import Reaction, Reactions
 from .recipes import Recipes
 from .wiki import Wiki
@@ -57,6 +58,7 @@ RECIPE_HOW = ("The exact recipe is posted in chat right after your reply, so don
 HMM_AFTER_S = 1.5  # a reply taking longer than this gets a thoughtful villager "hrmm"
 HMM_GAP_S = 5.0  # never two "hrmm"s this close together
 CELEBRATE = {"done", "adventure"}  # announcements Steve hops about for
+BED_POLL_S = 1  # the night skips ~5 s after the players lie down: Steve has to notice well before
 WORLD_POLL_S = 5  # how often Steve looks around for things to react to (health, biome, structures)
 BODY_REACTIONS = {"death", "advancement", "weather", "dusk", "hurt", "dig_site", "crater", "all_clear"}
 QUEST_POLL_S = 5  # how often active challenges are checked (cheap RCON reads), so Steve notices quickly when one is done
@@ -94,6 +96,7 @@ async def run() -> None:
     background: set[asyncio.Task] = set()  # fire-and-forget gestures, kept so they aren't garbage-collected
     last_answered: dict[str, float] = {}
     last_spoke = [float("-inf")]
+    rest = Rest(game, link, busy=lambda: errands.busy or builds.busy, release=lambda: sync_players())
     reactions = Reactions(game, call=roster.call, last_spoke=lambda: last_spoke[0])
 
     def gesture(kind: str, **params) -> None:
@@ -269,6 +272,12 @@ async def run() -> None:
         while True:
             await asyncio.sleep(WORLD_POLL_S)
             try:
+                await rest.tick()
+            except Exception:
+                log.exception("presence check failed")
+            if not rest.present:
+                continue  # logged off: nothing to look after
+            try:
                 caught_up = await toolbox.keep_up()
                 if caught_up:
                     log.info("leash -> %s", caught_up)
@@ -288,6 +297,15 @@ async def run() -> None:
                     await react(reaction)
             except Exception:
                 log.exception("world check failed")
+
+    async def watch_beds() -> None:
+        while True:
+            await asyncio.sleep(BED_POLL_S)
+            try:
+                for line in await rest.bedtime():
+                    await say("", exact=[line])
+            except Exception:
+                log.exception("bedtime check failed")
 
     async def keep_remix_ready() -> None:
         await asyncio.sleep(30)  # let startup settle first
@@ -321,6 +339,15 @@ async def run() -> None:
         except Exception:
             log.exception("finishing the errand failed")
 
+    async def body_ready() -> None:
+        """A body already in the world never says it spawned: ask it (only the brain restarted)."""
+        try:
+            world = await link.request("world")
+        except Exception:
+            return
+        if world.get("ok") and world.get("ready"):
+            errands.spawned()
+
     async def setup_quests() -> None:
         try:
             await quests.setup()
@@ -337,6 +364,8 @@ async def run() -> None:
             online = await game.online()
             humans.clear()
             humans.update(p for p in online if p.lower() != config.bot_name.lower())
+            if rest.holding:
+                return  # the night is waiting for Steve to get into bed; rest sets it back after
             sleepers = [p for p in humans if not await game.spectating(p)]
             await game.set_sleep_percentage(sleep_percentage(len(sleepers)))
         except Exception:
@@ -350,12 +379,16 @@ async def run() -> None:
     asyncio.create_task(resync_forever())
     asyncio.create_task(watch_quests())
     asyncio.create_task(watch_world())
+    asyncio.create_task(watch_beds())
     asyncio.create_task(keep_remix_ready())
 
     async for event in link.events():
         kind = event.get("type")
         user = event.get("username", "")
         if kind == "link_up":
+            builds.lost()  # a body restart forgets the build it was on
+            errands.lost()  # ...and the errand: the next one in the queue can start
+            asyncio.create_task(body_ready())  # the body may have been in the world all along (a brain restart)
             asyncio.create_task(sync_players())
             asyncio.create_task(make_mortal(game))
             asyncio.create_task(setup_quests())
@@ -393,6 +426,7 @@ async def run() -> None:
             asyncio.create_task(recover_path(toolbox, link, history))
         elif kind == "spawn":
             log.info("body %s as %s", "respawned" if event.get("respawn") else "spawned", user)
+            errands.spawned()
             asyncio.create_task(make_mortal(game))
             asyncio.create_task(setup_quests())  # re-dress Steve in his earned gear
             asyncio.create_task(sync_players())

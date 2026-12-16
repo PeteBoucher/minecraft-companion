@@ -140,7 +140,7 @@ def tool_schemas(knowledge: Knowledge) -> list[dict]:
                                      "(only if they say plain, simple or narrow)"},
             "length": {"type": "integer", "description": "A wall: how long, in blocks (8 if they don't say; at most 32). "
                                                         "A bridge goes as far as the other side by itself"},
-            "height": {"type": "integer", "description": "A wall: how high, in blocks (2 if they don't say; at most 4)"},
+            "height": {"type": "integer", "description": "A wall: how high, in blocks (2 if they don't say; at most 8)"},
             "material": {"type": "string", "description": "What to build it from, in their words (cobblestone, oak planks, bricks)"}},
            ["shape"]),
         fn("confirm_build", "The speaker says yes to the build Steve just described (yes, go ahead, build it, do it).",
@@ -515,7 +515,10 @@ class Toolbox:
     async def _tool_errand_status(self, args: dict, asker: str) -> dict:
         if self._errands is None:
             return _fail("errands aren't available right now")
-        return self._errands.status()
+        status = self._errands.status()
+        if self._builds is not None and (builds := self._builds.status()):
+            status = {**status, "message": f"{status['message']}; {builds}"}
+        return status
 
     async def _tool_carry_on_errands(self, args: dict, asker: str) -> dict:
         if self._errands is None:

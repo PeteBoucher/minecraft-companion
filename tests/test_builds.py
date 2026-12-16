@@ -123,7 +123,7 @@ def test_a_wall_is_described_first_and_nothing_is_built():
 def test_sizes_are_kept_within_reach():
     builds, body, *_ = make()
     run(builds.plan("BuilderAlex", "wall", 500, 30, "cobble"))
-    assert body.requests[0][1]["length"] == 32 and body.requests[0][1]["height"] == 4
+    assert body.requests[0][1]["length"] == 32 and body.requests[0][1]["height"] == 8
 
 
 def test_short_of_blocks_he_offers_to_gather_them():
@@ -185,7 +185,8 @@ def test_yes_builds_it_and_the_blocks_are_remembered_for_undo():
     run(builds.plan("BuilderAlex", "wall", 2, 2, "cobblestone"))
     started = run(builds.confirm("BuilderAlex"))
     assert started["ok"] and builds.busy
-    assert body.requests[-1] == ("build", {"item": "cobblestone", "cells": PLANNED["cells"], "shape": "wall"})
+    assert body.requests[-1] == ("build", {"item": "cobblestone", "cells": PLANNED["cells"], "shape": "wall",
+                                            "whole": PLANNED["cells"]})
     events = run(builds.on_body({"type": "build_done", "reason": "done", "placed": PLANNED["cells"], "left": 0}))
     assert "finished the cobblestone wall 2 long and 2 high: 3 blocks" in events[0].message
     assert not builds.busy and moves == ["BuilderAlex"], "back to whoever asked"
@@ -339,7 +340,8 @@ def test_short_of_blocks_he_takes_them_from_the_storage_chest():
     started = run(builds.confirm("BuilderAlex"))
     assert "with 16 cobblestone from the storage chest: 20 blocks" in started["message"]
     assert body.requests[-2] == ("withdraw", {"x": 5, "y": 64, "z": 5, "item": "cobblestone", "count": 16})
-    assert body.requests[-1] == ("build", {"item": "cobblestone", "cells": MANY["cells"], "shape": "wall"})
+    assert body.requests[-1] == ("build", {"item": "cobblestone", "cells": MANY["cells"], "shape": "wall",
+                                            "whole": MANY["cells"]})
     assert builds.current[1].fetched == 16
 
 
@@ -745,3 +747,97 @@ def test_no_to_building_what_he_has_says_what_hes_short_of():
     run(builds.confirm("BuilderAlex"))
     run(builds.gathered("BuilderAlex", "found none because there's no bare cliff within 48 blocks"))
     assert "waits for 8 more cobblestone" in run(builds.cancel("BuilderAlex"))["message"]
+
+
+TALL = {**PLANNED, "cells": [[1, 65, 0], [1, 66, 0], [1, 69, 0, None, "high"]], "climb": 4}
+WITH_DIRT = ('Steve has the following entity data: [{count: 20, Slot: 0b, id: "minecraft:cobblestone"}, '
+             '{count: 6, Slot: 1b, id: "minecraft:dirt"}]')
+
+
+def test_a_tall_wall_says_what_he_climbs_on():
+    builds, body, *_ = make(inventory=WITH_DIRT, results={"plan_build": TALL})
+    planned = run(builds.plan("BuilderAlex", "wall", 5, 8, "cobblestone"))
+    assert planned["say"] == ("That's 3 cobblestone, and I have them. I climb on 4 dirt for the top rows and take it "
+                              "away after. Shall I build it?")
+    run(builds.confirm("BuilderAlex"))
+    assert body.requests[-1][1]["cells"][2] == [1, 69, 0, None, "high"], "the body knows which rows need a pillar"
+
+
+JUST_ENOUGH = 'Steve has the following entity data: [{count: 5, Slot: 0b, id: "minecraft:cobblestone"}]'
+
+
+def test_nothing_to_climb_on_he_says_so_instead():
+    builds, *_ = make(inventory=JUST_ENOUGH, results={"plan_build": TALL})
+    refused = run(builds.plan("BuilderAlex", "wall", 5, 8, "cobblestone"))
+    assert not refused["ok"] and refused["say"].startswith("For a wall 8 high I need 4 blocks to climb on")
+    assert not builds.waiting_for_yes("BuilderAlex")
+
+
+def test_dirt_to_climb_on_comes_from_the_storage_chest():
+    chest = '[{count: 30, Slot: 0b, id: "minecraft:dirt"}]'
+    builds, body, *_ = make(inventory=JUST_ENOUGH, chest=chest,
+                            results={"plan_build": TALL, "withdraw": {"ok": True, "took": 4}})
+    planned = run(builds.plan("BuilderAlex", "wall", 5, 8, "cobblestone"))
+    assert "I climb on 4 dirt for the top rows (4 from the storage chest)" in planned["say"]
+    run(builds.confirm("BuilderAlex"))
+    assert ("withdraw", {"x": 5, "y": 64, "z": 5, "item": "dirt", "count": 4}) in body.requests
+    assert body.requests[-1][0] == "build"
+
+
+def test_a_worn_pickaxe_is_said_before_and_a_broken_one_after():
+    """Playtest: his pickaxe broke taking down a tall wall, and he dug on by hand, slowly, for nothing."""
+    builds, body, *_ = make(results={"unbuild": {"ok": True, "message": "taking down", "uses": 2}})
+    run(builds.plan("BuilderAlex", "wall", 2, 2, "cobblestone"))
+    run(builds.confirm("BuilderAlex"))
+    run(builds.on_body({"type": "build_done", "reason": "done", "placed": PLANNED["cells"], "left": 0}))
+    taking = run(builds.undo("BuilderAlex"))
+    assert taking["say"].endswith("My pickaxe has about 2 uses left, so give me another to finish it.")
+    [stopped] = run(builds.on_body({"type": "build_done", "undo": True, "reason": "need_tool",
+                                    "removed": PLANNED["cells"][:2], "left": 1, "picked": 2}))
+    assert stopped.plain and stopped.say == ("My pickaxe broke with 1 still standing. Give me another pickaxe and say "
+                                             "'take it down' to finish.")
+    assert builds._store.last("BuilderAlex").cells == PLANNED["cells"][2:], "the rest can still come down"
+
+
+def test_a_tall_wall_shorter_than_asked_says_so_first():
+    tall = {**PLANNED, "length": 3, "cut": "steps", "climb": 0}
+    builds, *_ = make(results={"plan_build": tall})
+    planned = run(builds.plan("BuilderAlex", "wall", 10, 4, "cobblestone"))
+    assert planned["say"].startswith("It can only be 3 long: after that the ground steps up or down too much for me "
+                                     "to walk along the top.")
+    assert "wall 3 long and 4 high" in planned["message"]
+
+
+def test_a_body_restart_mid_build_starts_it_again():
+    builds, body, *_ = make()
+    run(builds.plan("BuilderAlex", "wall", 3, 1, "cobblestone"))
+    run(builds.confirm("BuilderAlex"))
+    assert builds.busy
+    builds.lost()
+    assert not builds.busy and builds.waiting_for_blocks("BuilderAlex")
+    run(builds.tick())
+    assert builds.busy and body.requests[-1][0] == "build" and body.requests[-1][1]["cells"] == PLANNED["cells"]
+
+
+def test_a_yes_with_a_typo_is_still_a_yes():
+    for said in ("yyes", "yess", "ya", "yeah!", "yea sure"):
+        assert answer(said) == "confirm_build", said
+    assert answer("yellow wall instead") is None
+
+
+def test_the_question_goes_out_on_its_own_and_status_says_its_only_planned():
+    builds, *_ = make()
+    planned = run(builds.plan("BuilderAlex", "wall", 3, 1, "cobblestone"))
+    assert planned["plain"], "no reply of the model's own ('Wall's up') before the question"
+    assert "only planned: nothing is built" in builds.status()
+    run(builds.confirm("BuilderAlex"))
+    assert builds.status().startswith("Steve is building the cobblestone wall")
+
+
+def test_the_walls_own_blocks_are_not_counted_twice_to_climb_on():
+    # 5 cobblestone: 3 for the wall leaves 2, not the 4 the pillar takes; with 7, 4 are spare
+    builds, *_ = make(inventory=JUST_ENOUGH, results={"plan_build": TALL})
+    assert not run(builds.plan("BuilderAlex", "wall", 5, 8, "cobblestone"))["ok"]
+    seven = JUST_ENOUGH.replace("count: 5", "count: 7")
+    builds, *_ = make(inventory=seven, results={"plan_build": TALL})
+    assert "I climb on 4 cobblestone" in run(builds.plan("BuilderAlex", "wall", 5, 8, "cobblestone"))["say"]

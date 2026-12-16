@@ -29,9 +29,11 @@ function relaySystemMessage (msg) {
   const key = msg.translate || ''
   const args = (msg.with || []).map((part) => part.toString())
   const username = args[0]
-  if (!username || username === steve.bot.username) return
-  if (key.startsWith('death.')) {
+  if (!username) return
+  if (key.startsWith('death.')) { // his own too: the brain tells everyone what got him
     emit({ type: 'death', username, text: msg.toString() })
+  } else if (username === steve.bot.username) {
+    // his own advancements aren't news
   } else if (key.startsWith('chat.type.advancement.')) {
     const title = (args[1] || '').replace(/^\[|\]$/g, '')
     emit({ type: 'advancement', username, title, kind: key.split('.').pop() })
@@ -79,7 +81,10 @@ function isDay () {
 }
 
 function worldNow () {
-  return { ok: true, message: 'ok', time: steve.bot.time.timeOfDay, raining: steve.bot.isRaining, thunder: isThundering(), dimension: steve.bot.game.dimension }
+  // ready: in the world, with the ground under him loaded (a brain that reconnects asks: the body may
+  // have been in the world all along, and then it never says it spawned)
+  const ready = Boolean(steve.bot.entity && steve.bot.blockAt(steve.bot.entity.position))
+  return { ok: true, message: 'ok', time: steve.bot.time.timeOfDay, raining: steve.bot.isRaining, thunder: isThundering(), dimension: steve.bot.game.dimension, ready }
 }
 
 module.exports = { forgetWeather, installRelay, isDay, worldNow }

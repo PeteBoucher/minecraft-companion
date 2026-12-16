@@ -9,7 +9,8 @@
 #           face: only the outside faces of cliffs and hills (open to the sky, no lower than
 #           where he starts), one block deep: never crevices, caves or tunnels;
 #           tree: whole trees, every log from the top down (no floating tree tops), then a
-#           sapling where it stood. Only trees he can reach from the ground: he never climbs.
+#           sapling where it stood. Trees too tall to reach from the ground he climbs on a pillar of
+#           dirt or scaffolding beside the trunk (only if none he can reach are left), and takes it away.
 #   items:  what counts towards the errand, if not just the item itself (any kind of log)
 #   names:  other words players use for it
 #
