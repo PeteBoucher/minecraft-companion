@@ -48,6 +48,7 @@ HEALTH_LINES = [
     "{who}! Danger zone, {hearts}! Get clear and eat to heal up!",
     "Careful, {who}, {hearts}! Step back and grab a snack, NOW!",
 ]
+HURT = "You (Steve) are badly hurt"
 DEATH_WAIT_S = 30  # wait this long for a respawn before reacting without directions
 DEATH_POLL_S = 2
 QUIET_BIOMES = {"river", "frozen_river", "beach", "snowy_beach", "stony_shore"}  # crossing these isn't news
@@ -167,10 +168,13 @@ class Reactions:
     def on_body(self, event: dict) -> None:
         kind, user = event.get("type"), event.get("username", "")
         if kind == "death" and user == self._game.bot_name:
-            text = str(event.get("text") or "").replace(user, "Steve")
-            self._push(Reaction("", f"You (Steve) were just defeated ({text or 'Steve died'}) and respawned; your body is "
-                                    "on its way back to the players with all your gear",
-                                "Make a funny, brave joke about it in one short sentence (you're fine!).", priority=CHEER))
+            text = str(event.get("text") or "").replace(user, "Steve") or "Steve died"
+            # "badly hurt" a moment ago is old news now (he said it as he died, and it made no sense)
+            self._queue = [r for r in self._queue if not r.fact.startswith(HURT)]
+            self._push(Reaction("", f"You (Steve) just died: {text}. You respawned at your "
+                                    "bed (or the world spawn if you have none); you'll be back with the players soon",
+                                "Say in one short sentence that you died and what got you, with a brave joke "
+                                "(you're fine!).", priority=URGENT))
         elif kind == "all_clear" and user:
             left = int(event.get("left", 0))
             rest = (f"; {left} more are out of his reach (up high or behind walls)" if left else "")
@@ -182,7 +186,7 @@ class Reactions:
         elif kind == "dig_site" and user:
             self._dig_site(user, str(event.get("what")), str(event.get("block") or "suspicious_gravel"))
         elif kind == "hurt":
-            self._push(Reaction("", f"You (Steve) are badly hurt ({event.get('health', '?')} of 20 health), so your body "
+            self._push(Reaction("", f"{HURT} ({event.get('health', '?')} of 20 health), so your body "
                                     "stopped fighting and is staying close to the players while it heals",
                                 "Say so in one short, dramatic but funny sentence and tell them to watch out.",
                                 priority=WARN))

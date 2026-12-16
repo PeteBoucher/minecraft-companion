@@ -323,6 +323,18 @@ class Game:
         assert NAME_RE.match(player)
         return (await self._rcon.command(f"execute if entity @a[name={player},gamemode=spectator]")).startswith("Test passed")
 
+    async def sleeping(self, player: str) -> bool:
+        """In bed: SleepTimer counts up from the moment they lie down, and is 0 awake."""
+        assert NAME_RE.match(player)
+        m = re.search(r"data: (\d+)s", await self._rcon.command(f"data get entity {player} SleepTimer"))
+        return bool(m and int(m[1]) > 0)
+
+    async def anyone_in_bed(self, but: str) -> bool:
+        """Any player but this one in bed: one cheap selector, fine to ask every second."""
+        assert NAME_RE.match(but)
+        out = await self._rcon.command(f"execute if entity @a[name=!{but},nbt=!{{SleepTimer:0s}}]")
+        return out.startswith("Test passed")
+
     async def online(self) -> list[str]:
         return parse_list(await self._rcon.command("list"))
 

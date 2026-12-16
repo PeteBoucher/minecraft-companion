@@ -32,8 +32,10 @@ DAILY_LIMIT = {"common": 256, "uncommon": 64, "rare": 16}  # per item per day, f
 MAX_QUEUE = 8
 CRAFTABLE = ("stone", "wooden")  # tool materials Steve makes himself at a crafting table, best first
 WOOD_FOR_A_TOOL = 3  # logs: enough planks and sticks for any wooden or stone tool
+CLIMB_BLOCKS = ("scaffolding", "dirt")  # what he builds a pillar of to climb a tall tree (the body's choice)
 TORCHES_FOR_A_CAVE = 4  # he won't go into caves for ore with fewer: he lights the way (left wall going in)
 ERRAND_MAX_S = 600  # he comes back with what he has after 10 minutes
+BODY_BUSY_RETRY_S = 10  # the body was busy with its own job (a crater): the queue tries again this often
 WAIT_FOR_TOOL_S = 300  # an errand he couldn't start for want of a tool starts by itself if he's given one this soon
 STORAGE_ZONE = 8  # blocks around the storage chest Steve never digs
 NEAR_ENOUGH = 6  # blocks: close enough to hand things over
@@ -54,7 +56,8 @@ NONE_LEFT = {  # what "none left" means for each way of gathering, so players kn
     "surface": "there's none left on the surface within about 48 blocks (he only takes the top layer, never digs pits)",
     "face": ("there's no bare cliff or hillside within about 48 blocks (he only takes stone from faces open to the "
              "sky, never from caves, pits or under the ground): take him somewhere with a bare cliff"),
-    "tree": "there are no more trees he can fell within about 48 blocks (he leaves giant trees he can't reach the top of)",
+    "tree": ("there are no more trees he can fell within about 48 blocks (trees too tall to reach from the ground "
+             "he climbs on a pillar of dirt or scaffolding beside the trunk, but not ones over about 40 high)"),
     "cave": ("there's no ore he can see and walk to within about 48 blocks (he only takes ore showing in a cave, ravine "
              "or cliff, at most 24 blocks below where he set off, and never digs tunnels to it). He can't go looking "
              "for a cave by himself: if they want ore, they can take him to one and ask again"),
@@ -263,6 +266,9 @@ class Errands:
         self.current: Errand | None = None
         self._finishing = False  # handing over the last errand's haul: the next one waits for that
         self._needs_tool: tuple[Request, float] | None = None  # an errand waiting for a gift of a tool, and since when
+        self._climb_need = 0  # ...or for this many dirt or scaffolding to climb a tall tree on
+        self._joined = True  # the body is in the world: after a restart, not until it has spawned
+        self._body_busy_until = 0.0  # the body was busy with its own job (a crater): try the queue again then
         self._table: dict | None = None  # the crafting table he last used: {x, y, z}
         self._come_to: Callable[[str], Awaitable[dict]] | None = None
         self._give_back: Callable[..., Awaitable[dict]] | None = None
@@ -418,6 +424,12 @@ class Errands:
         if not result["ok"]:
             if self.current and self.current.what is what:
                 self.current = None
+            if result.get("reason") == "busy" and not then:  # filling a creeper crater: the body's own job
+                self._store.enqueue(r)
+                self._body_busy_until = self._clock() + BODY_BUSY_RETRY_S
+                return {"ok": True, "queued": True,
+                        "message": f"Steve is {result['message'].removeprefix('already ')} first; the "
+                                   f"{self._describe(r)} waits in his queue and he starts it by himself after that"}
             return _fail(f"Steve couldn't set off: {result['message']}")
         log.info("errand: %s%s", r, f" then {then}" if then else "")
         if then:
@@ -435,7 +447,7 @@ class Errands:
     async def got_tool(self) -> dict | None:
         """Steve was just given something. If an errand was waiting for a tool and now he has one,
         he sets off on it. Returns that start's result, or None if nothing was waiting."""
-        waiting, self._needs_tool = self._needs_tool, None
+        waiting, self._needs_tool, self._climb_need = self._needs_tool, None, 0
         if waiting is None or self._clock() - waiting[1] > WAIT_FOR_TOOL_S:
             return None
         r = waiting[0]
@@ -454,6 +466,19 @@ class Errands:
         if self.current:
             self.current.bring_to = player
             self._pause_queue()
+
+    def lost(self) -> None:
+        """The body restarted: the errand it was on is gone, with no word about how it ended (the brain went
+        on thinking he was out, and a new request waited in the queue behind it). What he gathered he keeps."""
+        if self.current:
+            log.info("errand lost in a body restart: %s for %s", self.current.what.item, self.current.player)
+            self.current = None
+        self._joined = False
+
+    def spawned(self) -> None:
+        """The body is in the world again. Before this the next errand mustn't start: with the world not
+        loaded yet, he saw no trees at all and came straight back with none (playtest)."""
+        self._joined = True
 
     def halt(self) -> None:
         """Told to stop or stay: the body drops the errand and Steve stays where he is. The queue waits,
@@ -525,6 +550,8 @@ class Errands:
             e.timed_out = True
             log.info("errand took too long; stopping")
             await self._body.request("stop_work")
+        if not self._joined or self._clock() < self._body_busy_until:
+            return []
         if (resumed := await self._resume_when_ready()) is not None:
             return [resumed]
         return await self._next()
@@ -541,7 +568,11 @@ class Errands:
                 or not await self._has_tool(what):
             return None
         items = await self._game.bot_items()
-        self._keep(sorted({s.item for s in items if s.item == "torch" or (what.tool and what.can_use(s.item))}))
+        if self._climb_need and not any(sum(s.count for s in items if s.item == block) >= self._climb_need
+                                        for block in CLIMB_BLOCKS):
+            return None
+        self._keep(sorted({s.item for s in items if s.item == "torch" or (what.tool and what.can_use(s.item))
+                           or (self._climb_need and s.item in CLIMB_BLOCKS)}))
         result = await self.got_tool()
         if result is None:
             return None
@@ -563,6 +594,8 @@ class Errands:
                 continue
             result = await self._start_within_limit(r, what)
             log.info("queued errand for %s: %s", r.player, result["message"])
+            if result.get("queued"):  # the body's still busy with its own job: back in the queue, said already
+                break
             if result["ok"]:
                 events.append(Event(r.player, "errand", f"Steve starts the next errand in his queue: "
                                                         f"{result['message']}. Tell them in one short sentence."))
@@ -616,6 +649,12 @@ class Errands:
             why = WHY.get(reason, "")
         if reason == "need_tool":
             why = f"{event.get('block', 'that').replace('_', ' ')} needs {e.what.tool_name() if e.what.tool else 'a better tool'}"
+        if reason == "none_left" and (climb := int(event.get("climb_need") or 0)) and got < e.count:
+            self._needs_tool, self._climb_need = (Request(e.player, e.what.item, e.count - got, e.deliver),
+                                                  self._clock()), climb
+            why = (f"the only trees left near him are too tall to reach from the ground. To fell one he needs {climb} "
+                   f"dirt (or scaffolding) to build a pillar beside it, which he takes away again. Given that to keep "
+                   f"(handed over or dropped at his feet), he goes back for the other {e.count - got} by himself")
         if reason in ("dark", "need_tool") and got < e.count:  # given what he lacks, he goes back for the rest
             self._needs_tool = (Request(e.player, e.what.item, e.count - got, e.deliver), self._clock())
             lacks = "some torches" if reason == "dark" else (e.what.tool_name() if e.what.tool else "a better tool")

@@ -13,6 +13,9 @@
 //                  {id, cmd: "defend", username} help them fight: every hostile mob within 32 blocks of them,
 //                    until it's quiet for 10 s; then {type: "all_clear", username, left} (left: ones he couldn't reach)
 //                  {id, cmd: "guard", spare: [mob names]} mobs Steve leaves alone (the player's defeat challenge)
+//                  {id, cmd: "sleep"} into the nearest free bed (the players went to bed) -> {ok, bed} or
+//                    {ok: false, reason: busy | no_bed | far | monsters | not_night | error}; {id, cmd: "wake"} get up
+//                  {id, cmd: "leave"} log off (everyone's gone) and stay off; {id, cmd: "join"} log on again
 //                  {id, cmd: "world"} -> time (ticks into the day, 0-23999), raining, thunder, dimension
 //                  {id, cmd: "door", action: "open" | "close"} the nearest door, trapdoor or gate (walks over if needed)
 //                  {id, cmd: "gesture", kind: "nod" | "wave" | "point" | "celebrate", direction?, username?}
@@ -49,6 +52,7 @@
 //   Movement outcomes arrive later as {type: "goal_reached"} or {type: "path_failed", reason}.
 
 const steve = require('./steve')
+const { getUp, goToBed } = require('./bed')
 const { comeTo, defend, follow, guard, nearbyMobs, show, stay } = require('./buddy')
 const { useDoorOnRequest } = require('./doors')
 const { planBuild, startBuild, startUnbuild } = require('./errands/build')
@@ -78,6 +82,8 @@ const COMMANDS = {
   door: useDoorOnRequest,
   gesture: startGesture,
   world: worldNow,
+  sleep: goToBed,
+  wake: getUp,
   guard,
   defend,
   stay,
@@ -96,11 +102,18 @@ function act (msg) {
   return command(msg)
 }
 
+// Leaving and rejoining work while he's out of the world.
+const PRESENCE = {
+  leave: () => (steve.leave() ? { ok: true, message: 'left the game' } : { ok: true, message: 'not in the game' }),
+  join: () => (steve.join() ? { ok: true, message: 'joining the game' } : { ok: true, message: 'already in the game' }),
+}
+
 async function handle (msg) {
   if (msg.id !== undefined) {
     let result
     try {
-      result = steve.bot && steve.bot.entity ? await act(msg) : { ok: false, message: 'not in the world right now' }
+      if (PRESENCE[msg.cmd]) result = PRESENCE[msg.cmd]()
+      else result = steve.bot && steve.bot.entity ? await act(msg) : { ok: false, message: 'not in the world right now' }
     } catch (e) {
       result = { ok: false, message: e.message }
     }

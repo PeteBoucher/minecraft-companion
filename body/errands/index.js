@@ -26,7 +26,7 @@ function describe (e) {
 }
 
 function startErrand (msg) {
-  if (steve.errand) return { ok: false, message: `already ${describe(steve.errand)}` }
+  if (steve.errand) return { ok: false, reason: 'busy', message: `already ${describe(steve.errand)}` }
   const targets = new Set((msg.blocks || []).filter((n) => steve.bot.registry.blocksByName[n]))
   const items = (msg.items || [msg.item]).filter((n) => steve.bot.registry.itemsByName[n])
   if (!targets.size || !items.length) return { ok: false, message: `can't gather ${msg.item}` }
@@ -67,7 +67,7 @@ async function runErrand (e) {
     keepProtectionFresh()
     if (e.how === 'tree') {
       const tree = nextTree(e, skip)
-      if (!tree) return finishErrand('none_left')
+      if (!tree) return finishErrand('none_left', e.climbNeed ? { climb_need: e.climbNeed } : {})
       console.log(`[body] felling a ${tree.wood.replace(/_/g, ' ')} tree: ${tree.logs.length} logs`)
       // A whole tree, even past the count: half a tree is a floating top.
       if (!await fellTree(tree, e)) for (const log of tree.logs) skip.add(log.toString())

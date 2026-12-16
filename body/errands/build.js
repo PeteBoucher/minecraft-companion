@@ -8,8 +8,9 @@ const steve = require('../steve')
 const { become, waitOutFight } = require('../activity')
 const { holdToolFor } = require('./blocks')
 const { describe, finishErrand } = require('./index')
-const { collectAround, pickUpDrops } = require('./pickup')
-const { WATERY, isFree, placeBlockAt, placeFromAbove } = require('./place')
+const { collectAround, unreachableDrops } = require('./pickup')
+const { WATERY, isFree, placeBlockAt, placeFromAbove, placeOnTop } = require('./place')
+const { climbBlock, jumpAndPlace, pillarDown, pillarGround } = require('./climb')
 const { isGround } = require('./protect')
 const { emit } = require('../link')
 const { bridging, walkWithinReach } = require('../moving')
@@ -19,7 +20,11 @@ const { workstation } = require('./make')
 const { sleep, withTimeout } = require('../util')
 
 const MAX_LENGTH = 32
-const MAX_HEIGHT = 4 // he builds from the ground: the top row has to be within reach
+const MAX_HEIGHT = 8 // the bottom rows from the ground, the rest from on top of the wall
+// Rows he builds from the ground: up to row 2 he can see the top of the block it goes on. Above
+// that he builds the way players do, along the top: up a pillar where the wall starts, a row at a time.
+const FROM_GROUND = 2
+const TOP_STEP = 1 // on top of a wall he steps up or down 1 between columns, no more
 const GROUND_STEP = 3 // how far up or down the ground may go from one column to the next
 const COMPASS = { north: [0, -1], east: [1, 0], south: [0, 1], west: [-1, 0] }
 const MAX_BRIDGE = 32
@@ -40,6 +45,7 @@ function facing (yaw) {
 function planWall (start, way, length, height) {
   const [dx, dz] = COMPASS[way]
   const cells = []
+  const columns = [] // { base, cells, whole }: whole when nothing was in the way
   let blocked = 0
   let y = Math.floor(start.y)
   for (let i = 1; i <= length; i++) {
@@ -49,15 +55,41 @@ function planWall (start, way, length, height) {
     // Uphill only over natural ground: a chest or a fence in the way is in the way, not a step.
     for (let up = 0; up < GROUND_STEP && isGround(steve.bot.blockAt(new Vec3(x, base, z))?.name ?? ''); up++) base++
     for (let down = 0; down < GROUND_STEP && isFree(new Vec3(x, base - 1, z)); down++) base-- // downhill
-    if (!isFree(new Vec3(x, base, z))) { blocked += height; continue } // a cliff: nothing to build on here
+    if (!isFree(new Vec3(x, base, z))) { blocked += height; columns.push({ base: null, cells: [], whole: false }); continue } // a cliff
     y = base
+    const column = { base, cells: [], whole: true }
     for (let h = 0; h < height; h++) {
       const cell = new Vec3(x, base + h, z)
-      if (isFree(cell)) cells.push(cell)
-      else blocked++
+      cell.high = h >= FROM_GROUND // from on top of the wall
+      if (isFree(cell)) column.cells.push(cell)
+      else { blocked++; column.whole = false }
     }
+    cells.push(...column.cells)
+    columns.push(column)
   }
-  return { cells, blocked }
+  return { cells, blocked, columns }
+}
+
+// A wall over 2 high is built from on top of itself, so it stops before a column he couldn't walk
+// onto: the ground stepping more than 1, or something in the way. -> {cells, length, cut, climb} (cut:
+// why it's shorter, or null; climb: how high his pillar goes, where they stood, for the top row).
+function tallWall (start, way, length, height) {
+  const planned = planWall(start, way, length, height)
+  if (height <= FROM_GROUND) return { cells: planned.cells, length, blocked: planned.blocked, cut: null, climb: 0 }
+  const feet = Math.floor(start.y)
+  const kept = []
+  let cut = null
+  for (const column of planned.columns) {
+    const last = kept[kept.length - 1]
+    if (!column.whole) { cut = 'in_the_way'; break }
+    if (last ? Math.abs(column.base - last.base) > TOP_STEP : column.base + FROM_GROUND < feet) { cut = 'steps'; break }
+    kept.push(column)
+  }
+  const climb = kept.length ? kept[0].base + height - 1 - feet : 0
+  if (kept.length && pillarGround(Math.floor(start.x), Math.floor(start.z), feet, feet, climb) === null) {
+    return { error: "there's no room to climb up where you're standing (something overhead)" }
+  }
+  return { cells: kept.flatMap((c) => c.cells), length: kept.length, blocked: 0, cut, climb }
 }
 
 // A bridge, 1 wide, straight ahead `way` from where `start` stands, level with the ground there,
@@ -139,10 +171,18 @@ function planBuild (msg) {
     }
   }
   if (msg.shape !== 'wall') return { ok: false, message: `Steve can't build a ${msg.shape} yet` }
-  const length = Math.max(1, Math.min(Number(msg.length) || 1, MAX_LENGTH))
+  const asked = Math.max(1, Math.min(Number(msg.length) || 1, MAX_LENGTH))
   const height = Math.max(1, Math.min(Number(msg.height) || 1, MAX_HEIGHT))
   const way = facing(player.entity.yaw)
-  const { cells, blocked } = planWall(player.entity.position, way, length, height)
+  const wall = tallWall(player.entity.position, way, asked, height)
+  if (wall.error) return { ok: false, message: wall.error }
+  if (!wall.length) {
+    return { ok: false, message: wall.cut === 'steps' ? 'the ground right in front of you is too uneven for a wall that high'
+      : "something's in the way right in front of you" }
+  }
+  const { cells, blocked, length } = wall
+  console.log(`[body] wall from ${player.entity.position.floored()} facing ${way}: ${length} of ${asked} long, ${height} high` +
+    (wall.cut ? ` (cut: ${wall.cut})` : '') + (wall.climb ? `, a pillar of ${wall.climb}` : ''))
   return {
     ok: true,
     message: `a wall ${length} long and ${height} high, running ${way} from ${player.username}: ${cells.length} blocks` +
@@ -150,7 +190,9 @@ function planBuild (msg) {
     way,
     length,
     height,
-    cells: cells.map((c) => [c.x, c.y, c.z]),
+    cells: cells.map((c) => c.high ? [c.x, c.y, c.z, null, 'high'] : [c.x, c.y, c.z]),
+    climb: wall.climb, // his pillar where they stood: blocks to climb on
+    cut: wall.cut, // shorter than asked: in_the_way | steps
     blocked
   }
 }
@@ -159,8 +201,9 @@ function planBuild (msg) {
 // in the order given (a bridge: from the near end out, sneaking at the edge). A cell's own item (a wall
 // block) is used instead of `item`; role is a walled bridge's deck | side | wall. Answers at once; then
 // {type: "build_done", reason, placed: [cells as given], left} (reason: done | out_of_blocks | stuck | fell | stopped | hurt | died | error)
-// A bridge carried on sends only the cells left, and `whole`, all of its cells: where he stands for
-// each comes from the whole bridge (from the cells left alone he lost the line and placed from the water).
+// A build carried on sends only the cells left, and `whole`, all of its cells: where he stands for
+// each comes from the whole of it (from the cells left alone he lost a bridge's line and placed from the
+// water; a tall wall's pillar goes where the wall starts).
 // (Blocks from the storage chest are fetched first with "withdraw": the brain hops him there and back.)
 function startBuild (msg) {
   if (steve.errand) return { ok: false, message: `already ${describe(steve.errand)}` }
@@ -179,7 +222,7 @@ function startBuild (msg) {
   become('working')
   console.log(`[body] building: ${cells.length} ${item}`)
   const bridge = BRIDGES.has(msg.shape) && cells.length > 0
-  const whole = bridge && Array.isArray(msg.whole) ? toCells(msg.whole, item) : cells
+  const whole = Array.isArray(msg.whole) ? toCells(msg.whole, item) : cells
   runBuild(steve.errand, cells, placed, bridge ? whole[0].y : null, whole)
     .catch((err) => finishErrand('error', { error: err.message }))
     .finally(() => { if (bridge) bridging(false); steve.bot.setControlState('sneak', false) })
@@ -190,7 +233,9 @@ async function runBuild (e, cells, placed, deckY, whole = cells) {
   if (deckY !== null) return runBridge(e, cells, placed, deckY, whole)
   // Bottom row first, so each block has the one below it (or the one beside it) to go against;
   // otherwise as given (the sort keeps the order of equals: a bridge goes from the near end out).
-  let todo = [...cells].sort((a, b) => a.y - b.y)
+  if (!await toTheWall(e, whole)) return finishErrand(e.stop || 'stuck')
+  // The rows above after, from on top of the wall.
+  let todo = cells.filter((c) => c.role !== 'high').sort((a, b) => a.y - b.y)
   while (todo.length) {
     const later = []
     for (const cell of todo) {
@@ -205,7 +250,183 @@ async function runBuild (e, cells, placed, deckY, whole = cells) {
     if (later.length === todo.length) return finishErrand(later.length ? 'stuck' : 'done')
     todo = later // try those again: the blocks placed since may give them something to go against
   }
+  const high = cells.filter((c) => c.role === 'high')
+  if (high.length) return finishErrand(await alongTheTop(e, whole, high, 'place', placed))
   finishErrand('done')
+}
+
+const key = (c) => `${c.x},${c.y},${c.z}`
+
+// To the wall first, the ordinary way, with time to work out a long route: from the storage chest
+// (25 blocks off, through the house) every block's own walk timed out, and he never set off; from his
+// bed, the walk to the pillar's spot did, taking a wall down (playtests). -> false if he couldn't.
+async function toTheWall (e, cells) {
+  const start = cells[0]
+  if (steve.bot.entity.position.distanceTo(start) <= 6) return true
+  try {
+    await withTimeout(steve.bot.pathfinder.goto(new goals.GoalNear(start.x, start.y, start.z, 3)), 60000)
+    return true
+  } catch (err) {
+    if (!e.stop) console.log(`[body] couldn't walk to the wall at ${start}: ${err.message}`)
+    return false
+  }
+}
+
+// A tall wall's columns, from the near end: { x, z, base (its bottom row), cells by row }.
+function columnsOf (cells) {
+  const columns = []
+  for (const c of cells) {
+    let column = columns.find((k) => k.x === c.x && k.z === c.z)
+    if (!column) columns.push(column = { x: c.x, z: c.z, base: c.y, rows: new Map() })
+    column.base = Math.min(column.base, c.y)
+    column.rows.set(c.y, c)
+  }
+  return columns
+}
+
+// Where his pillar goes: just before the wall's first column (where they stood to ask for it), or
+// after its last if that's taken (a wall built in parts, taken down part by part). -> { spot, feet,
+// columns (in the order he walks them, from the pillar out) } or null.
+function pillarFor (whole, height) {
+  const columns = columnsOf(whole)
+  const ends = [columns, [...columns].reverse()]
+  for (const cols of ends) {
+    const first = cols[0]
+    const [dx, dz] = cols.length > 1 ? [Math.sign(cols[1].x - first.x), Math.sign(cols[1].z - first.z)]
+      : COMPASS[wayOf(whole)]
+    const x = first.x - dx
+    const z = first.z - dz
+    const feet = pillarGround(x, z, first.base + FROM_GROUND, first.base - GROUND_STEP, 0)
+    if (feet === null || feet > first.base + FROM_GROUND) continue
+    if (pillarGround(x, z, feet, feet, first.base + height - 1 - feet) === null) continue // no room to climb
+    return { spot: new Vec3(x, feet, z), feet, columns: cols }
+  }
+  return null
+}
+
+// Onto the top of this block (feet on it), sneaking: on a wall he never steps off the edge.
+async function standOn (block) {
+  steve.bot.setControlState('sneak', true)
+  await withTimeout(steve.bot.pathfinder.goto(new goals.GoalBlock(block.x, block.y + 1, block.z)), 15000)
+}
+
+// A tall wall's rows above the second, the way players build them: up a pillar where the wall starts,
+// the row's first block from the pillar, then onto it and along, each next block on the row below
+// just ahead of his feet, and back to the pillar, a block higher for the next row. Every block goes
+// on a face he can see. Taking down is the same backwards: out to the end of the top row, digging the
+// block ahead as he backs to the pillar, a block lower each row. The pillar comes away after.
+// -> how it ended: done | stuck | out_of_blocks | no_climb | need_tool | e.stop.
+async function alongTheTop (e, whole, todo, what, done) {
+  const want = new Set(todo.map(key)) // by where they are: `whole` and `todo` are separate lists
+  const height = Math.max(...columnsOf(whole).map((c) => Math.max(...c.rows.keys()) - c.base)) + 1
+  const plan = pillarFor(whole, height)
+  if (!plan) { console.log('[body] nowhere for a pillar at either end of the wall'); return 'stuck' }
+  const { spot, columns } = plan
+  const first = columns[0]
+  const top = first.base + height - 1 // feet on the pillar for the top row
+  const item = climbBlock(top - spot.y)
+  if (top > spot.y && !item) return 'no_climb'
+  const rowsOf = (k) => columns.map((c) => c.rows.get(c.base + k)).filter(Boolean)
+  const climbed = []
+  const pillarTop = () => (climbed.length ? climbed[climbed.length - 1].y + 1 : spot.y)
+  const upTo = async (feet) => {
+    while (pillarTop() < feet) {
+      const at = new Vec3(spot.x, pillarTop(), spot.z)
+      if (!await jumpAndPlace(item, climbed)) throw new Error('his pillar block didn\'t go in')
+      if (!climbed[climbed.length - 1].equals(at)) throw new Error(`his pillar went up at ${climbed[climbed.length - 1]}, not ${at}`)
+    }
+  }
+  const backToPillar = () => withTimeout(steve.bot.pathfinder.goto(new goals.GoalBlock(spot.x, pillarTop(), spot.z)), 15000)
+  let ended = 'done'
+  bridging(true) // up there: no drops, only steps he can step back up
+  try {
+    await withTimeout(steve.bot.pathfinder.goto(new goals.GoalBlock(spot.x, spot.y, spot.z)), 30000)
+    const rows = []
+    for (let k = FROM_GROUND; k < height; k++) rows.push(k)
+    if (what === 'dig') rows.reverse()
+    for (const k of rows) {
+      if (e.stop) return e.stop
+      await waitOutFight()
+      if (steve.errand !== e) return 'stopped'
+      const row = rowsOf(k)
+      if (!row.length) continue
+      await upTo(first.base + k) // level with the row: its first block is beside his feet
+      ended = what === 'place' ? await placeRow(e, row, want, done) : await digRow(e, row, want, done)
+      await backToPillar()
+      if (ended === 'done' && what === 'dig') ended = await takeDown(row[0], want, done) // beside his feet
+      if (ended !== 'done') return ended
+      if (what === 'dig' && climbed.length) await pillarDown([climbed.pop()]) // a block lower for the next row
+    }
+    return ended
+  } catch (err) {
+    if (!e.stop) console.log(`[body] on top of the wall: ${err.message}`)
+    await backToPillar().catch(() => {})
+    return e.stop || 'stuck'
+  } finally {
+    steve.bot.setControlState('sneak', false)
+    const p = steve.bot.entity.position
+    if (Math.floor(p.x) === spot.x && Math.floor(p.z) === spot.z) await pillarDown(climbed) // down the way he came
+    else console.log(`[body] not on his pillar at ${spot}: left it standing`)
+    bridging(false)
+    // His pillar's blocks (and building, nothing else drops). Taking down, the wall's drops wait for the
+    // sweep at the end: some lie on top of rows still standing, out of his reach till those come down.
+    if (what === 'place') await collectAround(spot, 4)
+  }
+}
+
+// One row, from the pillar (level with the row's first block) out: the first block from there, the
+// rest from on top of the row as he walks it.
+async function placeRow (e, row, want, done) {
+  for (let i = 0; i < row.length; i++) {
+    if (e.stop) return e.stop
+    const cell = row[i]
+    if (i > 0) await standOn(row[i - 1]) // the one before it: this one goes just ahead of his feet
+    if (want.has(key(cell)) && isFree(cell)) {
+      if (!have(cell.item)) return 'out_of_blocks'
+      if (!await placeOnTop(cell, cell.item)) return 'stuck'
+      done.push(cell)
+    } else if (isFree(cell)) { // not his to place, and nothing to walk on
+      console.log(`[body] a gap in the row at ${cell}: can't walk on`)
+      return 'stuck'
+    }
+  }
+  return 'done'
+}
+
+// Taking a row down: onto it from the pillar, out to its far end, then back, digging the block ahead
+// of him each step (its top level with his feet: in plain view). Its first block he takes from the pillar.
+async function digRow (e, row, want, done) {
+  if (isFree(row[0])) return 'done' // nothing to walk out on
+  let end = 0
+  while (end + 1 < row.length && !isFree(row[end + 1])) end++ // as far as he can walk
+  for (let i = 0; i <= end; i++) await standOn(row[i]) // out to the end
+  for (let i = end; i >= 1; i--) {
+    if (e.stop) return e.stop
+    await standOn(row[i - 1])
+    const how = await takeDown(row[i], want, done)
+    if (how !== 'done') return how
+  }
+  return 'done'
+}
+
+// One block of a wall, if it's still his: dug and counted.
+async function takeDown (cell, want, done) {
+  const block = steve.bot.blockAt(cell)
+  if (!want.has(key(cell)) || !block || block.name !== cell.item) return 'done'
+  if (!canHarvest(block)) return 'need_tool' // his pickaxe broke: by hand it breaks into nothing
+  await holdToolFor(block)
+  await steve.bot.dig(block, true)
+  done.push(cell)
+  return 'done'
+}
+
+// The way a wall runs, from its cells (east for a single column: any way will do).
+function wayOf (cells) {
+  const along = (k) => Math.max(...cells.map((c) => c[k])) - Math.min(...cells.map((c) => c[k]))
+  const first = cells[0]
+  const last = cells[cells.length - 1]
+  if (along('x') >= along('z')) return last.x >= first.x ? 'east' : 'west'
+  return last.z >= first.z ? 'south' : 'north'
 }
 
 // A bridge goes strictly from the near end out, each block placed from on top of the one before
@@ -341,12 +562,24 @@ function startUnbuild (msg) {
     }
   }
   become('working')
+  const uses = sample ? usesLeft(sample) : null
   const centers = placedOrder.filter((c) => c.role === 'deck')
   const bridge = BRIDGES.has(msg.shape) && centers.length > 1
   runUnbuild(steve.errand, cells, removed, bridge ? centers : null)
     .catch((err) => finishErrand('error', { error: err.message }))
     .finally(() => { if (bridge) bridging(false); steve.bot.setControlState('sneak', false) })
-  return { ok: true, message: `taking down ${cells.length} ${item.replace(/_/g, ' ')}` }
+  return { ok: true, message: `taking down ${cells.length} ${item.replace(/_/g, ' ')}`, uses }
+}
+
+// How many more blocks like this his tools can break before they're used up (each break wears a tool
+// by one). null if they don't wear.
+function usesLeft (block) {
+  let left = 0
+  for (const tool of steve.bot.inventory.items()) {
+    if (!block.canHarvest(tool.type) || !tool.maxDurability) continue
+    left += tool.maxDurability - (tool.durabilityUsed || 0)
+  }
+  return left
 }
 
 async function runUnbuild (e, cells, removed, bridge) {
@@ -359,26 +592,44 @@ async function runUnbuild (e, cells, removed, bridge) {
     }
   }
   if (bridge) bridging(true)
-  for (const cell of cells) {
+  const high = cells.filter((c) => c.role === 'high')
+  if (high.length) { // a tall wall's top rows first, from on top of it
+    if (!bridge && !await toTheWall(e, [...cells].reverse())) return finishErrand(e.stop || 'stuck')
+    const how = await alongTheTop(e, [...cells].reverse(), high, 'dig', removed)
+    // Not all of them: stop, rather than take the rows below out from under them (a playtest left the
+    // top 4 rows of a wall floating).
+    if (how !== 'done') {
+      console.log(`[body] taking down the top rows: ${how}`)
+      return finishErrand(how, how === 'need_tool' ? { block: e.item } : {})
+    }
+  }
+  for (const cell of cells.filter((c) => c.role !== 'high')) {
     if (e.stop) return finishErrand(e.stop)
     await waitOutFight()
     if (steve.errand !== e) return
     const block = steve.bot.blockAt(cell)
     if (!block || block.name !== cell.item) continue
-    if (!canHarvest(block)) return finishErrand('need_tool', { block: block.name }) // his pickaxe broke
+    if (!canHarvest(block)) { // his pickaxe broke
+      console.log(`[body] no tool left that harvests ${block.name}: stopping with ${removed.length} taken down`)
+      return finishErrand('need_tool', { block: block.name })
+    }
     try {
       const { stand } = bridge ? footing(cell, bridge) : {}
       if (stand) { // on the bridge: behind it, or in the middle of its slice, sneaking at the edge
         await withTimeout(steve.bot.pathfinder.goto(new goals.GoalBlock(stand.x, stand.y + 1, stand.z)), 20000)
         steve.bot.setControlState('sneak', true)
-      } else {
-        await walkWithinReach(cell)
+      } else if (!inReach(cell)) { // close enough to reach it: he needn't see it (row 4 of a wall he never could)
+        try {
+          await withTimeout(steve.bot.pathfinder.goto(new goals.GoalNearXZ(cell.x, cell.z, 2)), 15000)
+        } catch (err) { /* try the other way */ }
+        if (!inReach(cell)) await walkWithinReach(cell)
       }
       await holdToolFor(steve.bot.blockAt(cell))
       await steve.bot.dig(steve.bot.blockAt(cell), true)
       removed.push(cell)
       if (bridge) await pickUpDropsAbove(bridge)
-      else await pickUpDrops(cell)
+      // A wall's drops wait for the end: after each block he went after everything within 4, the rows
+      // above's drops too, back and forth (16 blocks took 3 minutes).
     } catch (err) {
       if (!e.stop) console.log(`[body] couldn't take down ${cell.item} at ${cell}: ${err.message}`)
     }
@@ -387,8 +638,31 @@ async function runUnbuild (e, cells, removed, bridge) {
     bridging(false)
     steve.bot.setControlState('sneak', false)
   }
-  await collectAround(steve.bot.entity.position, 8) // anything that rolled away
+  if (bridge) await collectAround(steve.bot.entity.position, 8) // anything that rolled away
+  else await collectAlong(cells)
   finishErrand('done')
+}
+
+// Everything a wall dropped, in one sweep along it: from its middle, as far as its ends and a bit.
+async function collectAlong (cells) {
+  if (!cells.length) return
+  const xs = cells.map((c) => c.x)
+  const zs = cells.map((c) => c.z)
+  const middle = new Vec3((Math.min(...xs) + Math.max(...xs)) / 2, Math.min(...cells.map((c) => c.y)), (Math.min(...zs) + Math.max(...zs)) / 2)
+  const reach = Math.max(Math.max(...xs) - Math.min(...xs), Math.max(...zs) - Math.min(...zs)) / 2 + 6
+  // Only now: while blocks were still standing, drops lay on top of the rows below, and from the ground
+  // he stood under each one until he gave up (playtest). With the wall down they're all on the ground.
+  // Up to 16 drops a sweep: a 48-block wall left 3 behind after 3 sweeps, so he sweeps until none are
+  // left or a sweep gets none of them.
+  await sleep(1000) // the last blocks' drops: a moment to appear and land
+  const lying = () => Object.values(steve.bot.entities).filter((en) => en.name === 'item' && en.position.distanceTo(middle) < reach).length
+  unreachableDrops.clear() // given up on while they lay on top of the wall: they've fallen since
+  for (let sweep = 0, before = lying(); sweep < 10 && before > 0; sweep++) {
+    await collectAround(middle.floored(), Math.ceil(reach))
+    const now = lying()
+    if (now >= before) break // none of those he can get to
+    before = now
+  }
 }
 
 // On a bridge, only the drops lying on its middle: going after the rest would take him off it. (A wall
@@ -405,6 +679,10 @@ async function pickUpDropsAbove (centers) {
       await withTimeout(steve.bot.pathfinder.goto(new goals.GoalBlock(Math.floor(drop.position.x), deckY + 1, Math.floor(drop.position.z))), 5000)
     } catch (err) { /* not on the deck: leave it */ }
   }
+}
+
+function inReach (cell) {
+  return steve.bot.entity.position.offset(0, 1.62, 0).distanceTo(cell.offset(0.5, 0.5, 0.5)) <= 4.5
 }
 
 function count (items) {
@@ -424,4 +702,4 @@ function toolFor (block) {
   return `a ${name.replace(/_/g, ' ')}`
 }
 
-module.exports = { behind, facing, footing, offTheEdge, planBridge, planBuild, planWall, startBuild, startUnbuild, toCells, withWalls }
+module.exports = { behind, columnsOf, facing, footing, offTheEdge, pillarFor, planBridge, planBuild, planWall, startBuild, startUnbuild, tallWall, toCells, withWalls }

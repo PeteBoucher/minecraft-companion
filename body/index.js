@@ -91,12 +91,34 @@ function startBot () {
   steve.bot.on('kicked', (reason) => console.log('[body] kicked:', JSON.stringify(reason)))
   steve.bot.on('error', (err) => console.log('[body] error:', err.message))
   steve.bot.on('end', (reason) => {
-    console.log(`[body] disconnected (${reason}); reconnecting in 10s`)
-    emit({ type: 'disconnected', reason: String(reason) })
     steve.bot = null
     forgetWeather()
-    setTimeout(startBot, 10_000)
+    if (steve.away) {
+      console.log('[body] logged off: nobody to play with')
+      emit({ type: 'disconnected', reason: 'left' })
+      return
+    }
+    console.log(`[body] disconnected (${reason}); reconnecting in 10s`)
+    emit({ type: 'disconnected', reason: String(reason) })
+    reconnecting = setTimeout(() => { reconnecting = null; startBot() }, 10_000)
   })
+}
+
+// Everyone left a while ago (the brain decides): he logs off like a player, rather than standing
+// about alone all night. Back on when someone joins.
+let reconnecting = null
+steve.leave = () => {
+  if (steve.away) return false
+  steve.away = true
+  if (reconnecting) { clearTimeout(reconnecting); reconnecting = null }
+  if (steve.bot) steve.bot.quit('nobody to play with')
+  return true
+}
+steve.join = () => {
+  if (!steve.away) return false
+  steve.away = false
+  if (!steve.bot && !reconnecting) startBot()
+  return true
 }
 
 serve(cfg.linkPort, cfg.linkHost, handle, () => {
