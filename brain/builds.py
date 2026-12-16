@@ -245,6 +245,9 @@ class Body(Protocol):
     async def request(self, cmd: str, timeout: float = 5.0, **params) -> dict: ...
 
 
+CLIMB_ON = ("scaffolding", "dirt", "cobblestone", "cobbled_deepslate", "stone", "gravel", "sand")  # as the body's
+
+
 def _fail(message: str) -> dict:
     return {"ok": False, "message": message}
 
@@ -353,21 +356,24 @@ class Builds:
         else:
             ask = f"That's {n} {name}, and I have them. Shall I build it?"
         climb = int(result.get("climb") or 0)
-        if climb:  # a tall wall: his pillar where it starts, scaffolding if he has enough, else dirt
-            have_dirt = carrying.get("dirt", 0)
-            chest_dirt = await self._in_chest("dirt") if max(carrying.get("scaffolding", 0), have_dirt) < climb else 0
-            if carrying.get("scaffolding", 0) >= climb:
-                climbing = f"I climb on {climb} scaffolding for the top rows and take it away after."
-            elif have_dirt >= climb:
-                climbing = f"I climb on {climb} dirt for the top rows and take it away after."
+        if climb:  # a tall wall: his pillar where it starts, of whatever he carries enough of
+            # Blocks the wall itself takes aren't there to climb on too (a dirt wall's dirt was counted twice)
+            spare = {k: v - (n if k == item else 0) for k, v in carrying.items()}
+            on = next((b for b in CLIMB_ON if spare.get(b, 0) >= climb), None) or next(
+                (b for b, v in spare.items() if b.endswith(("_log", "_stem")) and not b.startswith("stripped_") and v >= climb),
+                None)
+            have_dirt = max(0, spare.get("dirt", 0))
+            chest_dirt = await self._in_chest("dirt") if on is None else 0
+            if on is not None:
+                climbing = f"I climb on {climb} {on.replace('_', ' ')} for the top rows and take it away after."
             elif have_dirt + chest_dirt >= climb:
                 plan.climb_take = climb - have_dirt
                 climbing = (f"I climb on {climb} dirt for the top rows ({plan.climb_take} from the storage chest) and "
                             "take it away after.")
             else:
                 del self._pending[player]
-                return {"ok": False, "say": f"For a wall {height} high I need {climb} dirt or scaffolding to climb on, "
-                                            f"and I have {have_dirt or 'none'}. Give me some and ask again, or ask for "
+                return {"ok": False, "say": f"For a wall {height} high I need {climb} blocks to climb on (dirt, stone, gravel, "
+                                            f"logs or scaffolding), and I haven't enough of any. Give me some and ask again, or ask for "
                                             "a wall 2 high.",
                         "message": "he has nothing to climb on for the top rows. That's posted right after your "
                                    "reply, so react in one short sentence without repeating it"}
@@ -730,8 +736,9 @@ class Builds:
         return {"ok": True, "message": f"Steve is taking down the {built.item.replace('_', ' ')} he built, "
                                        f"{len(built.cells)} blocks, and picking them up{back}",
                 "say": f"Taking down the {built.item.replace('_', ' ')} {built.shape.split('_')[-1]}: {len(built.cells)} blocks."
-                       + (f" My pickaxe has about {uses} uses left, so give me another to finish it."
-                          if (uses := result.get("uses")) is not None and uses < len(built.cells) else ""),
+                       + ("" if (uses := result.get("uses")) is None or uses >= len(built.cells)
+                          else " I've no pickaxe that can break it, so give me one to finish it." if uses == 0
+                          else f" My pickaxe has about {uses} uses left, so give me another to finish it."),
                 "plain": True}
 
     async def on_body(self, event: dict) -> list[Event]:

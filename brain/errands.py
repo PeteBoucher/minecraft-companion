@@ -32,7 +32,8 @@ DAILY_LIMIT = {"common": 256, "uncommon": 64, "rare": 16}  # per item per day, f
 MAX_QUEUE = 8
 CRAFTABLE = ("stone", "wooden")  # tool materials Steve makes himself at a crafting table, best first
 WOOD_FOR_A_TOOL = 3  # logs: enough planks and sticks for any wooden or stone tool
-CLIMB_BLOCKS = ("scaffolding", "dirt")  # what he builds a pillar of to climb a tall tree (the body's choice)
+# What he builds a pillar of to climb a tall tree, as the body chooses (logs too, of a wood not gathered)
+CLIMB_BLOCKS = ("scaffolding", "dirt", "cobblestone", "cobbled_deepslate", "stone", "gravel", "sand")
 TORCHES_FOR_A_CAVE = 4  # he won't go into caves for ore with fewer: he lights the way (left wall going in)
 ERRAND_MAX_S = 600  # he comes back with what he has after 10 minutes
 BODY_BUSY_RETRY_S = 10  # the body was busy with its own job (a crater): the queue tries again this often
@@ -197,8 +198,15 @@ class ErrandStore:
         rows = self._db.execute("SELECT id, player, item, count, deliver FROM queue ORDER BY id").fetchall()
         return [Queued(row[0], Request(*row[1:])) for row in rows]
 
-    def enqueue(self, r: Request) -> int:
-        """Adds to the end; returns its place in the queue (1 is next)."""
+    def enqueue(self, r: Request, first: bool = False) -> int:
+        """Adds to the end (or the front: one that was next and has to wait a moment); returns its place
+        in the queue (1 is next)."""
+        if first:
+            self._db.execute("INSERT INTO queue (id, player, item, count, deliver, added) "
+                             "VALUES ((SELECT COALESCE(MIN(id), 1) - 1 FROM queue), ?, ?, ?, ?, ?)",
+                             (r.player, r.item, r.count, r.deliver, time.time()))
+            self._db.commit()
+            return 1
         self._db.execute("INSERT INTO queue (player, item, count, deliver, added) VALUES (?, ?, ?, ?, ?)",
                          (r.player, r.item, r.count, r.deliver, time.time()))
         self._db.commit()
@@ -341,7 +349,8 @@ class Errands:
                          "storage chest' first (or he can bring it to them instead)")
         limit = stack + self._limit_note(what, count, left - count, trimmed)
         request = Request(player, what.item, count, deliver)
-        if self.busy:
+        # The body busy with its own job (a crater) and one already waiting for it: behind that one
+        if self.busy or (self._store.queue() and self._clock() < self._body_busy_until):
             if len(self._store.queue()) >= MAX_QUEUE:
                 return _fail(f"Steve already has {MAX_QUEUE} errands waiting: ask again when he's done some")
             place = self._store.enqueue(request)
@@ -425,7 +434,7 @@ class Errands:
             if self.current and self.current.what is what:
                 self.current = None
             if result.get("reason") == "busy" and not then:  # filling a creeper crater: the body's own job
-                self._store.enqueue(r)
+                self._store.enqueue(r, first=True)  # still next
                 self._body_busy_until = self._clock() + BODY_BUSY_RETRY_S
                 return {"ok": True, "queued": True,
                         "message": f"Steve is {result['message'].removeprefix('already ')} first; the "
@@ -568,11 +577,13 @@ class Errands:
                 or not await self._has_tool(what):
             return None
         items = await self._game.bot_items()
+        climb_on = {b for b in {s.item for s in items} if b in CLIMB_BLOCKS or (
+            b.endswith(("_log", "_stem")) and not b.startswith("stripped_") and b not in what.counts)}
         if self._climb_need and not any(sum(s.count for s in items if s.item == block) >= self._climb_need
-                                        for block in CLIMB_BLOCKS):
+                                        for block in climb_on):
             return None
         self._keep(sorted({s.item for s in items if s.item == "torch" or (what.tool and what.can_use(s.item))
-                           or (self._climb_need and s.item in CLIMB_BLOCKS)}))
+                           or (self._climb_need and s.item in climb_on)}))
         result = await self.got_tool()
         if result is None:
             return None
@@ -653,7 +664,8 @@ class Errands:
             self._needs_tool, self._climb_need = (Request(e.player, e.what.item, e.count - got, e.deliver),
                                                   self._clock()), climb
             why = (f"the only trees left near him are too tall to reach from the ground. To fell one he needs {climb} "
-                   f"dirt (or scaffolding) to build a pillar beside it, which he takes away again. Given that to keep "
+                   f"blocks to build a pillar beside it (dirt, stone, gravel, logs of another wood or scaffolding), "
+                   f"which he takes away again. Given that to keep "
                    f"(handed over or dropped at his feet), he goes back for the other {e.count - got} by himself")
         if reason in ("dark", "need_tool") and got < e.count:  # given what he lacks, he goes back for the rest
             self._needs_tool = (Request(e.player, e.what.item, e.count - got, e.deliver), self._clock())

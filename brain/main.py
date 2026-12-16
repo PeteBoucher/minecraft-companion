@@ -339,6 +339,15 @@ async def run() -> None:
         except Exception:
             log.exception("finishing the errand failed")
 
+    async def body_ready() -> None:
+        """A body already in the world never says it spawned: ask it (only the brain restarted)."""
+        try:
+            world = await link.request("world")
+        except Exception:
+            return
+        if world.get("ok") and world.get("ready"):
+            errands.spawned()
+
     async def setup_quests() -> None:
         try:
             await quests.setup()
@@ -379,6 +388,7 @@ async def run() -> None:
         if kind == "link_up":
             builds.lost()  # a body restart forgets the build it was on
             errands.lost()  # ...and the errand: the next one in the queue can start
+            asyncio.create_task(body_ready())  # the body may have been in the world all along (a brain restart)
             asyncio.create_task(sync_players())
             asyncio.create_task(make_mortal(game))
             asyncio.create_task(setup_quests())

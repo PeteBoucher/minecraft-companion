@@ -210,6 +210,18 @@ test('his pillar goes where the wall starts, or at the far end if that is taken'
   assert.deepEqual(far.columns.map((c) => c.x), [4, 3, 2, 1], 'walked from that end')
 })
 
+test('the pillar goes at an end of the wall, whatever order its cells come in', () => {
+  // A wall built in parts (row 3 all along, then row 4 part way), reversed for taking down: the columns
+  // came out 3, 2, 1, 5, 4, and the pillar spot was inside the wall.
+  fakeWorld().ground()
+  const { cells } = tallWall(start, 'east', 5, 4)
+  const parts = [...cells.filter((c) => c.y === 67), ...cells.filter((c) => c.y !== 67)].reverse()
+  const plan = pillarFor(parts, 4)
+  assert.ok(['0,65,0', '6,65,0'].includes(at([plan.spot])[0]), `at an end, not ${plan.spot}`)
+  const xs = plan.columns.map((c) => c.x)
+  assert.ok(xs.join() === '1,2,3,4,5' || xs.join() === '5,4,3,2,1', `in order along the wall: ${xs}`)
+})
+
 test('a wall in columns, each from its bottom row', () => {
   const w = fakeWorld().ground()
   w.set(2, 65, 0, 'dirt')

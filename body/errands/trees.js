@@ -175,7 +175,7 @@ function standFor (log, inLogs) {
 // them), and the search goes on past them: one giant mustn't hide the forest.
 const TREE_SEARCH_ROUNDS = 20
 const BUSH = 2 // logs
-function nextTree (e, skip, canClimb = (height) => Boolean(climbBlock(height))) {
+function nextTree (e, skip, canClimb = (height, wood) => Boolean(climbBlock(height, wood))) {
   const ids = blockIds(e.targets)
   const passed = new Set() // trees looked at but not taken, this search only
   e.climbNeed = 0
@@ -192,7 +192,7 @@ function nextTree (e, skip, canClimb = (height) => Boolean(climbBlock(height))) 
     for (const pos of candidates) { // nearest first
       if (skip.has(pos.toString()) || passed.has(pos.toString())) continue // part of a tree already looked at
       const tree = treeOf(pos)
-      if (tree.stands && tree.logs.length > BUSH) return tall && canClimb(tall.tower.height) ? tall : tree
+      if (tree.stands && tree.logs.length > BUSH) return tall && canClimb(tall.tower.height, tall.wood) ? tall : tree
       if (tree.stands || tree.tower) {
         if (tree.stands) bush = bush || tree
         else tall = tall || tree
@@ -204,7 +204,7 @@ function nextTree (e, skip, canClimb = (height) => Boolean(climbBlock(height))) 
       for (const log of tree.logs) skip.add(log.toString())
     }
   }
-  if (tall && canClimb(tall.tower.height)) return tall
+  if (tall && canClimb(tall.tower.height, tall.wood)) return tall
   if (bush) return bush
   if (!tall) return null
   e.climbNeed = tall.tower.height
@@ -247,7 +247,7 @@ async function fellTree (tree, e) {
 // him so nothing of his is left. Whatever stops him, he comes down first.
 async function fellFromTower (tree, e) {
   const { spot, height, levels } = tree.tower
-  const item = climbBlock(height)
+  const item = climbBlock(height, tree.wood) // not its own wood: the count would come and go
   if (!item) return false
   const pillar = []
   const feet = () => (pillar.length ? pillar[pillar.length - 1].y + 1 : spot.y)
@@ -356,7 +356,7 @@ async function plantSapling (tree, e) {
   const kind = tree.wood.replace(/_log$/, '')
   const sapling = steve.bot.registry.itemsByName[`${kind}_sapling`]
   const spots = tree.base.filter((p) => steve.bot.blockAt(p)?.boundingBox === 'empty')
-  const giant = tree.tower && GIANT_FROM_FOUR.has(kind) && spots.length >= 4 // replanted as a giant or not at all
+  const giant = tree.tower && GIANT_FROM_FOUR.has(kind) && tree.base.length >= 4 // replanted as a giant or not at all
   const need = NEEDS_FOUR.has(kind) || giant ? 4 : 1
   if (sapling && spots.length >= need && have(sapling.name) < need) await shakeLeaves(tree, kind, sapling.name, need)
   if (!sapling || spots.length < need || have(sapling.name) < need) { e.unplanted++; return }

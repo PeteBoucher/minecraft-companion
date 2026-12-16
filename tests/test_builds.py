@@ -763,16 +763,20 @@ def test_a_tall_wall_says_what_he_climbs_on():
     assert body.requests[-1][1]["cells"][2] == [1, 69, 0, None, "high"], "the body knows which rows need a pillar"
 
 
+JUST_ENOUGH = 'Steve has the following entity data: [{count: 5, Slot: 0b, id: "minecraft:cobblestone"}]'
+
+
 def test_nothing_to_climb_on_he_says_so_instead():
-    builds, *_ = make(results={"plan_build": TALL})
+    builds, *_ = make(inventory=JUST_ENOUGH, results={"plan_build": TALL})
     refused = run(builds.plan("BuilderAlex", "wall", 5, 8, "cobblestone"))
-    assert not refused["ok"] and refused["say"].startswith("For a wall 8 high I need 4 dirt or scaffolding to climb on")
+    assert not refused["ok"] and refused["say"].startswith("For a wall 8 high I need 4 blocks to climb on")
     assert not builds.waiting_for_yes("BuilderAlex")
 
 
 def test_dirt_to_climb_on_comes_from_the_storage_chest():
     chest = '[{count: 30, Slot: 0b, id: "minecraft:dirt"}]'
-    builds, body, *_ = make(chest=chest, results={"plan_build": TALL, "withdraw": {"ok": True, "took": 4}})
+    builds, body, *_ = make(inventory=JUST_ENOUGH, chest=chest,
+                            results={"plan_build": TALL, "withdraw": {"ok": True, "took": 4}})
     planned = run(builds.plan("BuilderAlex", "wall", 5, 8, "cobblestone"))
     assert "I climb on 4 dirt for the top rows (4 from the storage chest)" in planned["say"]
     run(builds.confirm("BuilderAlex"))
@@ -828,3 +832,12 @@ def test_the_question_goes_out_on_its_own_and_status_says_its_only_planned():
     assert "only planned: nothing is built" in builds.status()
     run(builds.confirm("BuilderAlex"))
     assert builds.status().startswith("Steve is building the cobblestone wall")
+
+
+def test_the_walls_own_blocks_are_not_counted_twice_to_climb_on():
+    # 5 cobblestone: 3 for the wall leaves 2, not the 4 the pillar takes; with 7, 4 are spare
+    builds, *_ = make(inventory=JUST_ENOUGH, results={"plan_build": TALL})
+    assert not run(builds.plan("BuilderAlex", "wall", 5, 8, "cobblestone"))["ok"]
+    seven = JUST_ENOUGH.replace("count: 5", "count: 7")
+    builds, *_ = make(inventory=seven, results={"plan_build": TALL})
+    assert "I climb on 4 cobblestone" in run(builds.plan("BuilderAlex", "wall", 5, 8, "cobblestone"))["say"]

@@ -288,7 +288,10 @@ function columnsOf (cells) {
 // after its last if that's taken (a wall built in parts, taken down part by part). -> { spot, feet,
 // columns (in the order he walks them, from the pillar out) } or null.
 function pillarFor (whole, height) {
-  const columns = columnsOf(whole)
+  // In order along the wall, whatever order the cells came in (a wall built in parts, then reversed for
+  // taking down, gave columns out of order, and a pillar spot inside the wall).
+  const [ax, az] = COMPASS[wayOf(whole)]
+  const columns = columnsOf(whole).sort((a, b) => (a.x - b.x) * ax + (a.z - b.z) * az)
   const ends = [columns, [...columns].reverse()]
   for (const cols of ends) {
     const first = cols[0]
@@ -396,9 +399,14 @@ async function placeRow (e, row, want, done) {
 // Taking a row down: onto it from the pillar, out to its far end, then back, digging the block ahead
 // of him each step (its top level with his feet: in plain view). Its first block he takes from the pillar.
 async function digRow (e, row, want, done) {
-  if (isFree(row[0])) return 'done' // nothing to walk out on
+  // Past a gap (a player or a creeper took a block) he can't walk out to the rest: stop, rather than
+  // take the rows below out from under them and leave it floating.
+  const standing = (c) => want.has(key(c)) && steve.bot.blockAt(c)?.name === c.item
+  if (isFree(row[0])) return row.some(standing) ? 'stuck' : 'done' // nothing to walk out on
   let end = 0
   while (end + 1 < row.length && !isFree(row[end + 1])) end++ // as far as he can walk
+  if (row.slice(end + 1).some(standing)) return 'stuck'
+
   for (let i = 0; i <= end; i++) await standOn(row[i]) // out to the end
   for (let i = end; i >= 1; i--) {
     if (e.stop) return e.stop
@@ -574,9 +582,10 @@ function startUnbuild (msg) {
 // How many more blocks like this his tools can break before they're used up (each break wears a tool
 // by one). null if they don't wear.
 function usesLeft (block) {
+  if (!block.harvestTools) return null // anything breaks it, by hand too (planks, dirt): no tool to wear out
   let left = 0
   for (const tool of steve.bot.inventory.items()) {
-    if (!block.canHarvest(tool.type) || !tool.maxDurability) continue
+    if (!block.harvestTools[tool.type] || !tool.maxDurability) continue
     left += tool.maxDurability - (tool.durabilityUsed || 0)
   }
   return left
@@ -592,6 +601,12 @@ async function runUnbuild (e, cells, removed, bridge) {
     }
   }
   if (bridge) bridging(true)
+  // Stopping early (his pickaxe broke, called back), a wall's drops are still swept up: they wait for
+  // the end, and an early end left them all lying at its foot.
+  const stop = async (how, extra = {}) => {
+    if (!bridge && removed.length) await collectAlong(removed).catch(() => {})
+    return finishErrand(how, extra)
+  }
   const high = cells.filter((c) => c.role === 'high')
   if (high.length) { // a tall wall's top rows first, from on top of it
     if (!bridge && !await toTheWall(e, [...cells].reverse())) return finishErrand(e.stop || 'stuck')
@@ -600,18 +615,18 @@ async function runUnbuild (e, cells, removed, bridge) {
     // top 4 rows of a wall floating).
     if (how !== 'done') {
       console.log(`[body] taking down the top rows: ${how}`)
-      return finishErrand(how, how === 'need_tool' ? { block: e.item } : {})
+      return stop(how, how === 'need_tool' ? { block: e.item } : {})
     }
   }
   for (const cell of cells.filter((c) => c.role !== 'high')) {
-    if (e.stop) return finishErrand(e.stop)
+    if (e.stop) return stop(e.stop)
     await waitOutFight()
     if (steve.errand !== e) return
     const block = steve.bot.blockAt(cell)
     if (!block || block.name !== cell.item) continue
     if (!canHarvest(block)) { // his pickaxe broke
       console.log(`[body] no tool left that harvests ${block.name}: stopping with ${removed.length} taken down`)
-      return finishErrand('need_tool', { block: block.name })
+      return stop('need_tool', { block: block.name })
     }
     try {
       const { stand } = bridge ? footing(cell, bridge) : {}
