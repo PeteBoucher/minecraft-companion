@@ -127,6 +127,18 @@ def tool_schemas(knowledge: Knowledge) -> list[dict]:
             "deliver": {"type": "string", "enum": ["me", "chest"],
                         "description": "chest if they say to put it in the (storage) chest, otherwise me"}},
            ["item"]),
+        fn("mine", "Send Steve mining for ore: back down his own mine for it if he has one near, else a new one "
+           "from where he is, the way the speaker faces; a staircase down to the level that ore is best found at "
+           "and a tunnel along it (dig a mine for iron, go mining for coal, start a coal mine here). Only for ore: "
+           "coal, copper, iron, lapis, gold or redstone.",
+           {"item": {"type": "string", "description": "The ore, in their words (iron, coal, gold, redstone)"},
+            "here": {"type": "boolean", "description": "True only if their words include 'here' or 'new mine' "
+                                                      "(start a coal mine here). Otherwise false: he goes back to "
+                                                      "his own mine"},
+            "count": {"type": "integer", "description": "How many they asked for (16 if they don't say)"},
+            "deliver": {"type": "string", "enum": ["me", "chest"],
+                        "description": "chest if they say to put it in the (storage) chest, otherwise me"}},
+           ["item"]),
         fn("errand_status", "What Steve is busy doing on his errand and which errands are waiting in his queue "
            "(what are you doing? how's the digging going? what's next?)."),
         fn("carry_on_errands", "Steve should carry on with the errands waiting in his queue after being called back "
@@ -498,7 +510,7 @@ class Toolbox:
 
     # ---- errands ----
 
-    async def _tool_gather(self, args: dict, asker: str) -> dict:
+    async def _tool_gather(self, args: dict, asker: str, mine: bool = False, here: bool = False) -> dict:
         if self._errands is None:
             return _fail("errands aren't available right now")
         if (player := await self._game.check_player(asker)) is None:
@@ -507,10 +519,14 @@ class Toolbox:
             count = int(args.get("count") or 16)
         except (TypeError, ValueError):
             count = 16
-        result = await self._errands.start(player, str(args.get("item", "")), count, str(args.get("deliver") or "me"))
+        result = await self._errands.start(player, str(args.get("item", "")), count, str(args.get("deliver") or "me"),
+                                           mine=mine, here=here)
         if result["ok"]:
             self._last_move = None  # off on his own: no leash back to anyone
         return result
+
+    async def _tool_mine(self, args: dict, asker: str) -> dict:
+        return await self._tool_gather(args, asker, mine=True, here=bool(args.get("here")))
 
     async def _tool_errand_status(self, args: dict, asker: str) -> dict:
         if self._errands is None:

@@ -2,7 +2,7 @@ import asyncio
 
 import pytest
 
-from brain.errands import ERRAND_MAX_S, ErrandStore, Errands, GatherBook, Request
+from brain.errands import ERRAND_MAX_S, MINE_MAX_S, ErrandStore, Errands, GatherBook, Request
 from brain.game import Game
 from brain.knowledge import Knowledge
 from brain.tools import Toolbox
@@ -498,7 +498,7 @@ def test_none_left_today_means_no():
     errands, *_ = make()
     errands._store.add_gathered("2026-12-09", "clay_ball", 64)
     result = run(errands.start("BuilderAlex", "clay", 5, "me"))
-    assert not result["ok"] and "tomorrow" in result["message"] and errands.current is None
+    assert not result["ok"] and "sun comes up" in result["message"] and errands.current is None
 
 
 def test_a_new_day_starts_afresh():
@@ -805,3 +805,216 @@ def test_busy_filling_a_crater_the_errand_waits_in_the_queue():
     clock.now += 11
     [started] = run(errands.tick())
     assert errands.busy and "next errand" in started.message
+
+
+def test_a_mine_sends_the_body_down_to_the_level_for_that_ore():
+    body = FakeBody()
+    errands, *_ = make({"data get entity Steve Inventory": STONE_PICK_TORCHES}, body=body)
+    result = run(errands.start("BuilderAlex", "iron", 5, "me", mine=True))
+    assert result["ok"] and "staircase down to y 16" in result["message"]
+    cmd, params = body.requests[-1]
+    assert cmd == "mine" and params["y"] == 16 and params["item"] == "raw_iron" and params["username"] == "BuilderAlex"
+
+
+def test_only_ore_gets_a_mine():
+    body = FakeBody()
+    errands, *_ = make({"data get entity Steve Inventory": STONE_PICK_TORCHES}, body=body)
+    result = run(errands.start("BuilderAlex", "sand", 5, "me", mine=True))
+    assert not result["ok"] and "only digs a mine for ore" in result["message"]
+    assert "mine" not in [c for c, _ in body.requests]
+
+
+def test_a_mine_needs_torches():
+    body = FakeBody()
+    errands, *_ = make({"data get entity Steve Inventory": STONE_PICK}, body=body)
+    result = run(errands.start("BuilderAlex", "coal", 5, "me", mine=True))
+    assert not result["ok"] and "in his mine" in result["message"]
+
+
+def test_the_end_of_a_mine_says_how_deep_he_got_and_why_he_stopped():
+    body = FakeBody()
+    errands, *_ = make({"data get entity Steve Inventory": STONE_PICK_TORCHES}, body=body)
+    assert run(errands.start("BuilderAlex", "iron", 5, "me", mine=True))["ok"]
+    done = run(errands.on_body({"type": "errand_done", "mine": True, "reason": "water", "item": "raw_iron",
+                                "got": 0, "want": 5, "depth": 41, "steps": 23}))
+    assert "23 steps down to y 41" in done[-1].message and "water" in done[-1].message
+    assert "short of y 16" in done[-1].message and "why he stopped" in done[-1].message
+    assert "tunnels" not in done[-1].message
+
+
+def test_an_old_queue_gets_the_mine_column(tmp_path):
+    import sqlite3
+    db = sqlite3.connect(str(tmp_path / "e.sqlite"))
+    db.execute("CREATE TABLE queue (id INTEGER PRIMARY KEY, player TEXT NOT NULL, item TEXT NOT NULL, "
+               "count INTEGER NOT NULL, deliver TEXT NOT NULL, added REAL NOT NULL)")
+    db.execute("INSERT INTO queue (player, item, count, deliver, added) VALUES ('BuilderAlex', 'sand', 5, 'me', 0)")
+    db.commit()
+    db.close()
+    store = ErrandStore(tmp_path / "e.sqlite")
+    assert store.queue()[0].request == Request("BuilderAlex", "sand", 5, "me")
+    store.enqueue(Request("BuilderAlex", "raw_iron", 5, "me", mine=True))
+    assert ErrandStore(tmp_path / "e.sqlite").queue()[1].request.mine
+
+
+def test_a_queued_mine_stays_a_mine():
+    body = FakeBody()
+    errands, *_ = make({"data get entity Steve Inventory": STONE_PICK_TORCHES}, body=body)
+    assert run(errands.start("BuilderAlex", "sand", 5, "me"))["ok"]
+    assert run(errands.start("BuilderAlex", "iron", 5, "me", mine=True))["ok"]
+    assert errands._store.queue()[0].request.mine
+
+
+def test_a_mine_that_found_its_ore_in_the_tunnel_hands_over_the_other_ore_too():
+    body = FakeBody()
+    errands, rcon, *_ = make({"data get entity Steve Inventory": STONE_PICK_TORCHES}, body=body)
+    given = []
+
+    async def give_back(player, item=None):
+        given.append(item)
+        return {"ok": True, "message": f"gave {item}"}
+
+    async def come_to(player):
+        return None
+
+    errands.connect(come_to, give_back)
+    errands._near = lambda player: asyncio.sleep(0, True)
+    assert run(errands.start("BuilderAlex", "iron", 5, "me", mine=True))["ok"]
+    rcon.answers["data get entity Steve Inventory"] = (
+        '[{Slot: 0b, id: "minecraft:raw_iron", count: 5}, {Slot: 1b, id: "minecraft:raw_copper", count: 7}]')
+    done = run(errands.on_body({"type": "errand_done", "mine": True, "reason": "done", "item": "raw_iron", "got": 5,
+                                "want": 5, "depth": 16, "steps": 50, "tunnel": 12, "sealed": 2,
+                                "found": {"raw_iron": 5, "raw_copper": 7}}))
+    message = done[-1].message
+    assert "tunnel 12 blocks long" in message and "all 5 raw iron" in message and "7 raw copper" in message
+    assert "sealing 2 openings" in message
+    assert given == ["raw_iron", "raw_copper"]
+    copper = errands._book.find("copper")
+    assert errands.left_today(copper) == copper.daily_limit - 7  # counts against copper's own limit
+
+
+def test_the_limit_note_says_after_this():
+    errands, *_ = make()
+    sand = errands._book.find("sand")
+    assert "After this he can gather" in errands._limit_note(sand, 5, 10, False)
+    assert "That's all the" in errands._limit_note(sand, 5, 0, False)
+
+
+def test_a_mine_stopped_when_he_was_hurt_waits_for_carry_on():
+    body = FakeBody()
+    errands, *_ = make({"data get entity Steve Inventory": STONE_PICK_TORCHES}, body=body)
+    assert run(errands.start("BuilderAlex", "coal", 16, "me", mine=True))["ok"]
+    done = run(errands.on_body({"type": "errand_done", "mine": True, "reason": "hurt", "item": "coal", "got": 5,
+                                "want": 16, "depth": 56, "steps": 16}))
+    assert "carry on" in done[-1].message
+    waiting = errands._store.queue()
+    assert len(waiting) == 1 and waiting[0].request.mine and waiting[0].request.count == 11
+    assert errands._store.paused
+    assert "carries on" in errands.carry_on()["message"]
+
+
+def test_out_of_chests_for_his_mine_room_he_asks_for_two_and_waits():
+    body = FakeBody()
+    errands, *_ = make({"data get entity Steve Inventory": STONE_PICK_TORCHES}, body=body)
+    assert run(errands.start("BuilderAlex", "coal", 16, "me", mine=True))["ok"]
+    done = run(errands.on_body({"type": "errand_done", "mine": True, "reason": "no_chest", "item": "coal", "got": 3,
+                                "want": 16, "depth": 50, "steps": 22}))
+    assert "two chests" in done[-1].message
+    assert len(errands._store.queue()) == 1
+
+
+def test_the_end_of_a_mine_says_what_he_stored_in_his_mine_room():
+    body = FakeBody()
+    errands, *_ = make({"data get entity Steve Inventory": STONE_PICK_TORCHES}, body=body)
+    assert run(errands.start("BuilderAlex", "coal", 16, "me", mine=True))["ok"]
+    done = run(errands.on_body({"type": "errand_done", "mine": True, "reason": "done", "item": "coal", "got": 16,
+                                "want": 16, "depth": 40, "steps": 30, "room": "built",
+                                "stored": {"cobblestone": 300, "dirt": 20}}))
+    assert "dug a room" in done[-1].message and "320 blocks" in done[-1].message
+
+
+def test_a_mine_into_the_spawn_area_says_so_and_he_says_if_he_is_still_down_there():
+    body = FakeBody()
+    errands, *_ = make({"data get entity Steve Inventory": STONE_PICK_TORCHES}, body=body)
+    assert run(errands.start("BuilderAlex", "iron", 5, "me", mine=True))["ok"]
+    done = run(errands.on_body({"type": "errand_done", "mine": True, "reason": "spawn", "item": "raw_iron",
+                                "got": 0, "want": 5, "depth": 26, "steps": 33, "out": False}))
+    assert "spawn area" in done[-1].message and "still down in his mine" in done[-1].message
+    assert "came back up" not in done[-1].message
+
+
+def test_with_nothing_to_hand_over_he_still_comes_back_to_them():
+    errands, rcon, clock, moves, given = make({"data get entity Steve Inventory": STONE_PICK_TORCHES,
+                                               "list": "There are 1 of a max of 20 players online: BuilderAlex"})
+    assert run(errands.start("BuilderAlex", "iron", 5, "me", mine=True))["ok"]
+    done = run(errands.on_body({"type": "errand_done", "mine": True, "reason": "tunnel_end", "item": "raw_iron",
+                                "got": 0, "want": 5, "depth": 16, "tunnel": 32, "walked": 54, "out": True}))
+    assert moves == ["BuilderAlex"] and "on his way back to Alex" in done[-1].message
+
+
+def test_the_end_of_a_mine_counts_his_side_tunnels():
+    body = FakeBody()
+    errands, *_ = make({"data get entity Steve Inventory": STONE_PICK_TORCHES}, body=body)
+    assert run(errands.start("BuilderAlex", "iron", 5, "me", mine=True))["ok"]
+    done = run(errands.on_body({"type": "errand_done", "mine": True, "reason": "tunnel_end", "item": "raw_iron",
+                                "got": 2, "want": 5, "depth": 16, "tunnel": 12, "walked": 60, "branches": 8}))
+    assert "8 side tunnels" in done[-1].message and "next time" in done[-1].message
+
+
+def test_out_of_pickaxes_in_his_mine_he_makes_sure_to_ask_for_one():
+    body = FakeBody()
+    errands, *_ = make({"data get entity Steve Inventory": STONE_PICK_TORCHES}, body=body)
+    assert run(errands.start("BuilderAlex", "coal", 16, "me", mine=True))["ok"]
+    done = run(errands.on_body({"type": "errand_done", "mine": True, "reason": "need_tool", "item": "coal",
+                                "got": 0, "want": 16, "depth": 40, "tunnel": 15, "walked": 44,
+                                "found": {"raw_copper": 39}, "stored": {"cobblestone": 177}}))
+    assert done[-1].message.endswith("Be sure to say he needs a pickaxe to carry on.")
+
+
+def test_a_new_mine_here_is_kept_in_the_queue_as_one():
+    store = ErrandStore(":memory:")
+    store.enqueue(Request("BuilderAlex", "coal", 5, "me", mine=True, here=True))
+    store.enqueue(Request("BuilderAlex", "coal", 5, "me", mine=True))
+    assert [(q.request.mine, q.request.here) for q in store.queue()] == [(True, True), (True, False)]
+
+
+def test_going_back_to_his_old_mine():
+    body = FakeBody({"mine": {"ok": True, "old": True, "message": "off back to his mine at -165, -748"}})
+    errands, *_ = make({"data get entity Steve Inventory": STONE_PICK_TORCHES}, body=body)
+    result = run(errands.start("BuilderAlex", "coal", 5, "me", mine=True))
+    assert result["ok"] and "back to his own mine" in result["message"]
+    assert body.requests[-1][1]["here"] is False
+
+
+def test_the_daily_limits_count_minecraft_days_from_the_body():
+    class DayBody(FakeBody):
+        day = 134
+
+        async def request(self, cmd, timeout=5.0, **params):
+            if cmd == "world":
+                return {"ok": True, "day": self.day}
+            return await super().request(cmd, timeout, **params)
+
+    body = DayBody()
+    store = ErrandStore(":memory:")
+    errands = Errands(GatherBook.load(), store, body, Game(FakeRcon({"data get entity Steve Inventory": STONE_PICK_TORCHES}), "Steve"))
+    store.add_gathered("minecraft-day-134", "raw_iron", 16)
+    refused = run(errands.start("BuilderAlex", "iron", 5, "me", mine=True))
+    assert not refused["ok"] and "sun comes up" in refused["message"]
+    body.day = 135  # the sun came up
+    assert run(errands.start("BuilderAlex", "iron", 5, "me", mine=True))["ok"]
+
+
+def test_a_mine_gets_longer_before_he_is_called_back_and_then_waits_for_carry_on():
+    body = FakeBody()
+    errands, rcon, clock, *_ = make({"data get entity Steve Inventory": STONE_PICK_TORCHES}, body=body)
+    assert run(errands.start("BuilderAlex", "iron", 16, "me", mine=True))["ok"]
+    clock.now += ERRAND_MAX_S + 1
+    run(errands.tick())
+    assert ("stop_work", {}) not in body.requests  # 10 minutes is too short for a mine
+    clock.now += MINE_MAX_S
+    run(errands.tick())
+    assert body.requests[-1] == ("stop_work", {})
+    done = run(errands.on_body({"type": "errand_done", "mine": True, "reason": "stopped", "item": "raw_iron",
+                                "got": 14, "want": 16, "depth": 16, "tunnel": 115, "walked": 169, "branches": 7}))
+    assert "too long" in done[-1].message and "carry on" in done[-1].message
+    assert errands._store.queue()[0].request.count == 2

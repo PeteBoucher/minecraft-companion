@@ -136,4 +136,4 @@ function stopErrand () {
   return { ok: true, message: `stopped ${describe(steve.errand)}` }
 }
 
-module.exports = { callOffErrand, describe, finishErrand, startErrand, stopErrand }
+module.exports = { callOffErrand, describe, finishErrand, handsFree, startErrand, stopErrand }

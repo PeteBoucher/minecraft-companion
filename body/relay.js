@@ -84,7 +84,8 @@ function worldNow () {
   // ready: in the world, with the ground under him loaded (a brain that reconnects asks: the body may
   // have been in the world all along, and then it never says it spawned)
   const ready = Boolean(steve.bot.entity && steve.bot.blockAt(steve.bot.entity.position))
-  return { ok: true, message: 'ok', time: steve.bot.time.timeOfDay, raining: steve.bot.isRaining, thunder: isThundering(), dimension: steve.bot.game.dimension, ready }
+  // day: Minecraft days so far (a new one each sunrise, or when everyone sleeps): Steve's daily limits count these
+  return { ok: true, message: 'ok', time: steve.bot.time.timeOfDay, day: steve.bot.time.day, raining: steve.bot.isRaining, thunder: isThundering(), dimension: steve.bot.game.dimension, ready }
 }
 
 module.exports = { forgetWeather, installRelay, isDay, worldNow }

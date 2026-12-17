@@ -31,7 +31,7 @@ from .tools import Toolbox, tool_schemas
 log = logging.getLogger("brain")
 PLAYER_COOLDOWN_S = 3.0
 BODY_TOOLS = {"come_to", "follow", "stay", "use_door"}
-ERRAND_TOOLS = {"gather", "errand_status", "set_storage_chest", "carry_on_errands", "forget_errands"}
+ERRAND_TOOLS = {"gather", "mine", "errand_status", "set_storage_chest", "carry_on_errands", "forget_errands"}
 BUILD_TOOLS = {"plan_build", "confirm_build", "cancel_build", "gather_for_build", "undo_build"}
 CHALLENGE_TOOLS = {"start_challenge", "check_challenge", "give_up_challenge",
                    "start_adventure", "adventure_status", "invite_to_adventure", "leave_adventure"}

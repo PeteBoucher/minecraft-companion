@@ -37,7 +37,7 @@ const torchTick = every(500, () => {
     course = Math.atan2(-(at.x - trail.x), -(at.z - trail.z)) // mineflayer's yaw: north is 0, west is π/2
     trail = at.clone()
   }
-  if (steve.hands || !steve.errand || steve.errand.how !== 'cave' || steve.fighting || steve.bot.targetDigBlock) return
+  if (steve.hands || !steve.errand || !['cave', 'mine'].includes(steve.errand.how) || steve.fighting || steve.bot.targetDigBlock) return
   steve.hands = 'torch'
   lightTheWay().catch((err) => console.log('[body] torch failed:', err.message)).finally(() => { steve.hands = null })
 })

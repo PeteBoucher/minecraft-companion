@@ -27,7 +27,8 @@ function refreshProtection () {
   const ids = steve.bot.registry.blocksArray.filter((b) => BUILT.test(b.name)).map((b) => b.id)
   const set = new Set()
   for (const p of steve.bot.findBlocks({ matching: ids, maxDistance: PROTECT_SCAN, count: 4000 })) {
-    if (marks.torches.has(p.toString())) continue // a torch he put up himself
+    const key = p.toString()
+    if (marks.torches.has(key) || marks.sealed.has(key) || marks.chests.has(key)) continue // his own torch, seal or mine chest
     for (let dx = -PROTECT_GAP; dx <= PROTECT_GAP; dx++) {
       for (let dy = -PROTECT_GAP; dy <= PROTECT_GAP; dy++) {
         for (let dz = -PROTECT_GAP; dz <= PROTECT_GAP; dz++) set.add(`${p.x + dx},${p.y + dy},${p.z + dz}`)
@@ -57,10 +58,20 @@ function inZone (p) {
 function mayBreak (block) {
   if (!block || !block.position) return false
   const name = block.name
-  if (!isNatural(name) && !(steve.errand && steve.errand.targets.has(name))) return false
+  const own = marks.sealed.has(block.position.toString()) // a block he sealed a mine with
+  if (!isNatural(name) && !own && !(steve.errand && steve.errand.targets.has(name))) return false
   if (name.endsWith('_leaves') && String(block.getProperties().persistent) === 'true') return false // player-placed
   const p = block.position
-  return !nearBuilds.has(`${p.x},${p.y},${p.z}`) && !inZone(p)
+  return !nearBuilds.has(`${p.x},${p.y},${p.z}`) && !inZone(p) && !inSpawnArea(p)
+}
+
+// The server's spawn protection (spawn-protection in server.properties, 16 unless set): only ops
+// can break blocks this close to the world spawn, and he isn't one. His digs there looked fine to
+// him but the server put every block back, so his mine stopped at the second step.
+const SPAWN_PROTECTION = Number(process.env.SPAWN_PROTECTION ?? 16)
+function inSpawnArea (p, spawn = steve.bot?.spawnPoint, radius = SPAWN_PROTECTION) {
+  if (!spawn || radius <= 0) return false
+  return Math.max(Math.abs(p.x - spawn.x), Math.abs(p.z - spawn.z)) <= radius
 }
 
 // Next to something built, or in a protected area: he leaves it as it is (a creeper hole in a
@@ -69,4 +80,4 @@ function nearBuilt (p) {
   return nearBuilds.has(`${p.x},${p.y},${p.z}`) || inZone(p)
 }
 
-module.exports = { isGround, keepProtectionFresh, mayBreak, nearBuilt, protectZones }
+module.exports = { SPAWN_PROTECTION, inSpawnArea, isGround, keepProtectionFresh, mayBreak, nearBuilt, protectZones }
