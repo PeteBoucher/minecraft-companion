@@ -1018,3 +1018,16 @@ def test_a_mine_gets_longer_before_he_is_called_back_and_then_waits_for_carry_on
                                 "got": 14, "want": 16, "depth": 16, "tunnel": 115, "walked": 169, "branches": 7}))
     assert "too long" in done[-1].message and "carry on" in done[-1].message
     assert errands._store.queue()[0].request.count == 2
+
+
+def test_asking_again_for_a_stopped_mine_takes_it_over_instead_of_hitting_the_limit():
+    # Playtest: a redstone mine stopped for chests with none found; its 16 waited in the queue,
+    # and every new 'mine for redstone' was refused as over the 16-a-day limit.
+    iron_pick = STONE_PICK_TORCHES.replace("stone_pickaxe", "iron_pickaxe")
+    errands, *_ = make({"data get entity Steve Inventory": iron_pick})
+    errands._store.enqueue(Request("BuilderAlex", "redstone", 16, "me", mine=True, here=True))
+    errands._store.paused = True
+    result = run(errands.start("BuilderAlex", "redstone", 16, "me", mine=True))
+    assert result["ok"], result["message"]
+    assert errands.current.count == 16 and errands._store.queue() == []
+    assert errands.left_today(errands._book.find("redstone")) == 0

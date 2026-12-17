@@ -455,6 +455,9 @@ Done before step 3: the mine room and the entrance.
   - He walked 169 blocks down and dug 7 branches. The first corridor torch went up.
   - He got 14 raw iron, 23 raw copper and 7 raw gold.
   - The brain's 10-minute errand limit called him back. Mines now get 20 minutes, and a mine called back for time waits in his queue for "carry on" like any other stopped mine.
+- **Playtest (redstone mine):**
+  - The mine stopped part way down for chests, with no redstone found. Its 16 waited in his queue and still counted against the 16-a-day limit, so every new "mine for redstone" was refused.
+  - Now, when he's free, a player asking again for the same thing takes over their own waiting errand for it, so it isn't counted twice. While he's busy, asking again still queues a second errand.
 
 ## Open questions
 

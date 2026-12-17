@@ -393,7 +393,12 @@ class Errands:
         asked = int(count or 0) or 16
         count = max(1, min(asked, MAX_COUNT))
         stack = f"One stack ({MAX_COUNT}) per errand. " if asked > MAX_COUNT else ""
-        left = self.left_today(what)
+        # Free, he sets off now: the same player's waiting errand for it (a mine stopped for chests) is this
+        # one again, so its promise doesn't count twice against the limit (playtest: redstone refused, none found)
+        going_now = not self.busy and not (self._store.queue() and self._clock() < self._body_busy_until)
+        again = [q for q in self._store.queue() if going_now and q.request.player == player
+                 and (g := self._book.find(q.request.item)) and g.limit_key == what.limit_key]
+        left = self.left_today(what) + sum(q.request.count for q in again)
         if left <= 0:
             return _fail(f"Steve has gathered all the {what.name} he will today ({what.daily_limit} a day for everyone "
                          f"together, {what.rarity} as it is). He can do more once the sun comes up again in the game")
@@ -421,6 +426,9 @@ class Errands:
                                            f"{self._call(player)} is number {place} in his queue: he starts it by "
                                            f"himself after that, not now.{tool} {limit}".rstrip()}
         result = await self._set_off(request, what)
+        if result["ok"]:
+            for q in again:
+                self._store.dequeue(q.id)
         if result["ok"] and limit:
             result["message"] += f". {limit}"
         return result
