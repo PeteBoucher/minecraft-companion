@@ -24,6 +24,8 @@ const { markChest, markDug, markSealed, markTorch, marks } = require('../marks')
 
 const COMPASS = { north: [0, -1], east: [1, 0], south: [0, 1], west: [-1, 0] }
 const LIQUID = /^(water|lava|bubble_column|seagrass|tall_seagrass|kelp|kelp_plant)$/
+// Blocks that fall: one of the names in the brackets exactly (the ")" closes that list), or any name
+// ending in concrete_powder (every colour of it).
 const FALLS = /^(gravel|sand|red_sand|suspicious_gravel|suspicious_sand)$|concrete_powder$/
 const NEAR = 6 // how far he looks for bare ground to start from
 const ROOM = 6 // empty slots he needs to set off: a stack of stone every 20 steps or so
@@ -448,7 +450,9 @@ async function runMine (e) {
 }
 
 // Where along the corridor his room goes when his pockets fill `t` blocks along it: the nearest place
-// at or behind him 1 past a branch's (the room is 2 long, so it fills the gap between two branches).
+// at or behind him 1 past a branch's. Branches leave the corridor every 3 blocks (t = 3, 6, 9...), so
+// between two branch openings there are 2 blocks of corridor wall (t = 4 and 5): the room is 2 long
+// and fits there exactly, starting 1 past a branch, without blocking either one.
 function roomAlong (t) {
   return t <= 0 ? t : t - ((t % 3) + 2) % 3
 }
