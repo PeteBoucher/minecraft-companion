@@ -131,10 +131,11 @@ minecraft-agent/
    - Scouting: stops once the player has the ingredients (`made_from`), at most 2 finds without progress.
    - Archaeology: brush tips when suspicious gravel/sand is broken or uncovered. Night advice is beds or a surface shelter, never caves. Thunderstorms need rain.
 6. **Tuning.** Try the Ministral 3 14B or gpt-oss 20B for adventure planning if 8B feels thin, keeping 8B for fast chat. Tried `ai/mistral` (Mistral 7B v0.3) on 2026-12-02: rejected. Its Docker template writes tool calls as text (0 of 11 actions), and loading it alongside ministral3 ran the 24 GB Mac out of GPU memory.
-7. **Mining.** Send Steve off alone to gather a resource ("Steve, get me 20 bamboo"). He brings it back or puts it in the storage chest. This is the first time Steve breaks blocks. Plan below (2026-12-09). Step 1 done and playtested 2026-12-09: dirt, sand, red sand, gravel, clay and cobblestone, handed over or stored in the storage chest; called back, told to stay, asks for a missing tool and sets off once given one. Lessons from the playtest: dig only the top layer (he dug a 2-deep pit), stone only from outside faces open to the sky (he tunnelled into a crevice), never dig while walking (gouges on a hillside), dry blocks first (underwater digging is 5× slower), and search with the dig rules applied (the nearest few hundred dirt blocks are buried). Step 2 (trees) done and playtested 2026-12-09: any wood or one kind, whole trees from the top down (only trees he can reach from the ground), leaves broken until a sapling drops, replanted 4 of 4 on the last run. Added during the playtest: he defends himself from mobs on an errand and then carries on with the same block or log; he goes back for drops after a fight; a door flipped more than 4 times in 15 s is left open for a minute (following someone through a door while the path was being recalculated made him open and close it forever). Known issues: once, starting in a dip below a doorway with a 1-block step, he found no path in and teleported (walking through the same door with the player worked both ways); his chat can run ahead of the facts ("back with 20 logs!" before the errand result arrived); he hands over all of an item he carries, not just what the errand gathered; he breaks all 30 leaves before picking up the saplings they drop. Jungle test (same day): 12 of 10 logs from short trees and bushes, 3 of 4 replanted (jungle leaves rarely drop saplings). Then a giant 2×2 jungle tree was nearest and he gave up with 0 of 30: its canopy was too high above the trunk for the tree check, and the 12 nearest logs were all that one trunk. Fixed: the tree check follows the trunk up to its leaves, a tree turned down is skipped whole, and the search carries on past it. Giants themselves wait for the tree-topping tower (milestone 8). He also picked up some fallen logs off the forest floor, which players liked; that's by luck (a fallen log passes the tree check only when natural leaves are near it), so taking fallen logs on purpose is worth adding. Retest after the fix: he walked away from the giant without touching it, and the felling sites were clean. 22 of 30 logs before the 10-minute limit: 15 "trees", mostly 1-log jungle bushes, 5 replanted. Ideas for later: rank trees by logs per block walked so bushes come last, break fewer leaves where saplings are rare (jungle), and log snacks at debug level. Step 3a (queue and daily limits) built 2026-12-09: a new errand while he's busy joins a queue of up to 8, kept in SQLite; the next starts once the last is handed over, and Steve announces it. "Come back" or "stay" pauses the queue until "carry on"; "forget the errands" empties it (the errand he's on carries on). A queued errand is dropped if its player is offline (for hand-delivery) or its tool is gone, with a reason. Daily limits are per item for everyone together (common 256, uncommon 64, rare 16), all wood sharing one; queued errands count against them, an over-limit request gets what's left, and he says how many are left today. Playtested the same day: oak, then jungle logs for the chest, then sand, worked through the queue (through the night). Fixed in the playtest: the model read "number 1 in his queue" as switching now, so the reply says he finishes the current one first; the end of an errand lists what's still queued; "what's next?" with no adventure answers with the queue. Step 3b (making tools) built 2026-12-09: if an errand needs a tool he hasn't got, he walks to a crafting table within 32 blocks and makes the best he can (stone, then wooden), crafting the parts on the way (logs to planks to sticks). Without the materials, he chops 3 logs first (kept, not handed over), goes back to the same table, makes the tool, and sets off on the errand. No table: he asks for the tool or a table, as before. Other workstations (smelting iron at a furnace) come with ores in step 4. Playtested on a stony shore: with his pickaxe taken away and a crafting table placed nearby, he made a stone pickaxe from cobblestone and sticks he carried, then mined 11 of 10 cobblestone into the storage chest. The chop-wood-first path is only unit-tested so far. Also fixed: errand replies made things up ("a cobblestone pile by the river", "distracted by redstone ore", "I'll check the mountains"), so errand notes now tell him to say only what happened; and "found none" says why for each way of gathering (no bare cliff within 48 blocks, and so on).
+7. **Mining.** Send Steve off alone to gather a resource ("Steve, get me 20 bamboo"). He brings it back or puts it in the storage chest. This is the first time Steve breaks blocks. Plan below (2026-12-09). ✅ 2026-12-11 (merged: PRs #6 and #9). Step 1 done and playtested 2026-12-09: dirt, sand, red sand, gravel, clay and cobblestone, handed over or stored in the storage chest; called back, told to stay, asks for a missing tool and sets off once given one. Lessons from the playtest: dig only the top layer (he dug a 2-deep pit), stone only from outside faces open to the sky (he tunnelled into a crevice), never dig while walking (gouges on a hillside), dry blocks first (underwater digging is 5× slower), and search with the dig rules applied (the nearest few hundred dirt blocks are buried). Step 2 (trees) done and playtested 2026-12-09: any wood or one kind, whole trees from the top down (only trees he can reach from the ground), leaves broken until a sapling drops, replanted 4 of 4 on the last run. Added during the playtest: he defends himself from mobs on an errand and then carries on with the same block or log; he goes back for drops after a fight; a door flipped more than 4 times in 15 s is left open for a minute (following someone through a door while the path was being recalculated made him open and close it forever). Known issues: once, starting in a dip below a doorway with a 1-block step, he found no path in and teleported (walking through the same door with the player worked both ways); his chat can run ahead of the facts ("back with 20 logs!" before the errand result arrived); he hands over all of an item he carries, not just what the errand gathered; he breaks all 30 leaves before picking up the saplings they drop. Jungle test (same day): 12 of 10 logs from short trees and bushes, 3 of 4 replanted (jungle leaves rarely drop saplings). Then a giant 2×2 jungle tree was nearest and he gave up with 0 of 30: its canopy was too high above the trunk for the tree check, and the 12 nearest logs were all that one trunk. Fixed: the tree check follows the trunk up to its leaves, a tree turned down is skipped whole, and the search carries on past it. Giants themselves wait for the tree-topping tower (milestone 8). He also picked up some fallen logs off the forest floor, which players liked; that's by luck (a fallen log passes the tree check only when natural leaves are near it), so taking fallen logs on purpose is worth adding. Retest after the fix: he walked away from the giant without touching it, and the felling sites were clean. 22 of 30 logs before the 10-minute limit: 15 "trees", mostly 1-log jungle bushes, 5 replanted. Ideas for later: rank trees by logs per block walked so bushes come last, break fewer leaves where saplings are rare (jungle), and log snacks at debug level. Step 3a (queue and daily limits) built 2026-12-09: a new errand while he's busy joins a queue of up to 8, kept in SQLite; the next starts once the last is handed over, and Steve announces it. "Come back" or "stay" pauses the queue until "carry on"; "forget the errands" empties it (the errand he's on carries on). A queued errand is dropped if its player is offline (for hand-delivery) or its tool is gone, with a reason. Daily limits are per item for everyone together (common 256, uncommon 64, rare 16), all wood sharing one; queued errands count against them, an over-limit request gets what's left, and he says how many are left today. Playtested the same day: oak, then jungle logs for the chest, then sand, worked through the queue (through the night). Fixed in the playtest: the model read "number 1 in his queue" as switching now, so the reply says he finishes the current one first; the end of an errand lists what's still queued; "what's next?" with no adventure answers with the queue. Step 3b (making tools) built 2026-12-09: if an errand needs a tool he hasn't got, he walks to a crafting table within 32 blocks and makes the best he can (stone, then wooden), crafting the parts on the way (logs to planks to sticks). Without the materials, he chops 3 logs first (kept, not handed over), goes back to the same table, makes the tool, and sets off on the errand. No table: he asks for the tool or a table, as before. Other workstations (smelting iron at a furnace) come with ores in step 4. Playtested on a stony shore: with his pickaxe taken away and a crafting table placed nearby, he made a stone pickaxe from cobblestone and sticks he carried, then mined 11 of 10 cobblestone into the storage chest. The chop-wood-first path is only unit-tested so far. Also fixed: errand replies made things up ("a cobblestone pile by the river", "distracted by redstone ore", "I'll check the mountains"), so errand notes now tell him to say only what happened; and "found none" says why for each way of gathering (no bare cliff within 48 blocks, and so on).
 
 Review of the milestone 7 PR (steps 1–3), 2026-12-09. Fixed: called back while chopping wood for a tool, he went straight back out (the queue now pauses); chopping that timed out was queued again with a fresh clock (now he asks for the tool instead); the errand waiting on a tool now counts towards the daily limit while he chops; a chest that fills part way means the rest goes to the player; asking for more than a stack says it's one stack per errand. Refactored: one `Request` type for who/what/how many/where, and one "go near, then retry" helper for the chest and the crafting table. Decided differently from the plan above: the body has its own collecting and tool choice instead of `mineflayer-collectblock` and `mineflayer-tool` (they dig while walking, which left tunnels); crafting uses mineflayer's own recipes for the version it speaks, not `brain/recipes.py`; he searches 48 blocks, not 64; when he's idle and the queue is paused, a new request starts at once (the player asking is right there). Still to do: bamboo and sugar cane (break the top, leave the bottom so it regrows); trying the chest next to a full storage chest; keeping away from world spawn; `knowledge/conventions.yaml` (the conventions live in code for now).
-8. **Making.** Steve builds a simple structure (a wall, a bridge) from the resources we've gathered, from fixed templates. Plan below (2026-12-09).
+8. **Making.** Steve builds a simple structure (a wall, a bridge) from the resources we've gathered, from fixed templates. Plan below (2026-12-09). ✅ 2026-12-16 (merged: PRs #13 and #15): walls up to 8 high, plain and walled bridges, taking builds down, and the tree-topping tower for giant trees.
+9. **Mining and tunnelling.** Steve digs his own way to ore instead of only taking what's showing in caves: tunnels and stairs down into the ground, lit as he goes, to the depth an ore lives at, and back out. Plan below (agreed 2026-12-16).
 
 ## Milestone 5 plan: adventures and reactions
 
@@ -258,12 +259,225 @@ Listed in `brain/knowledge/conventions.yaml` so more can be added. Each is done 
 
 Before step 4 the body was split out of one 1,400-line file into modules, with tests for the tree and digging rules and one explicit activity in place of the following/showing variables. New errand kinds (ores, torches) go in `body/errands/`; anything that steers him goes through `activity.js`.
 
+## Milestone 9 plan: mining and tunnelling (agreed 2026-12-16)
+
+Today (milestone 7) Steve never digs tunnels: he takes ore he can see in a cave, ravine or cliff, and walks to it. Milestone 9 lets him dig to it, the way players do, while keeping our conventions (torches on the left going in, nothing left that a player could fall into or get lost in).
+
+### Proposal
+- **A mine of his own:** "Steve, mine for iron". He digs a staircase down from where he's asked (1 wide, 2 high, a step down each block), to the best depth for that ore (iron around y 16, coal higher, redstone and gold deep, never diamonds or emeralds), then a straight tunnel at that depth, taking any ore that shows in the walls, floor or roof as he goes.
+- **Branch mining, on offset levels** (the 5-space layout from the wiki's [branch mining tutorial](https://minecraft.fandom.com/wiki/Tutorials/Mining#Branch_Mining)). Seen end-on (X rock, O tunnel), the branches are 1 wide and 2 high, with 5 blocks of rock between branches on a level, and levels 3 apart (1 block of rock between them), each level shifted sideways by 3 so its branches sit between the ones above and below:
+  ```
+  XXXXXXXXXX
+  XXOXXXXXOX
+  XXOXXXXXOX
+  XXXXXXXXXX
+  XXXXXOXXXX
+  XXXXXOXXXX
+  XXXXXXXXXX
+  XXOXXXXXOX
+  XXOXXXXXOX
+  ```
+  Ore comes in clusters of 3 to 7 blocks, so a cluster in the rock between branches still shows in one of them. A main corridor runs across the branches, with steps between its levels; he digs the levels around the ore's best height (say 3 levels: the best height, 3 above and 3 below).
+- **Lighting:** a torch on the left wall every ~10 blocks, as in caves; no torches, no mine.
+- **Safety:** he stops before digging into water, lava or a cave drop (he looks at the block behind the one he digs); gravel and sand overhead are dug out first; he blocks off lava he uncovers with cobblestone.
+- **Where:** never under a build, a farm or the storage chest's protected area; never within some distance of the world spawn.
+- **What's left behind:** the mine stays (players can use it), its entrance marked (a torch either side, or a sign: "Steve's mine"); he remembers his mines in `data/marks.json` and goes back to the same one next time.
+- **What he digs comes back too:** the stone and dirt from the tunnel count towards nothing but go in his bag or the storage chest (players often want cobblestone).
+- **Limits:** the daily limits for ore stand; how far he tunnels in one errand (say 64 blocks); he comes back when his pickaxe is low, he's out of torches, or night falls (sent by day).
+
+### Decided (2026-12-16)
+1. **Mines stay**, for players to use. Entrance marked, and he goes back to his own mine next time.
+2. **He starts anywhere he's asked, except inside a player's build** (the protected areas around builds and the storage chest).
+3. **A staircase down** to the best level for the ore he's after.
+4. **The stone and dirt he digs go in chests in a room inside the mine**: at the bottom of the stairs he digs out a small room and puts a chest in it (another beside it when it's full), made from planks he has or asks for. The mine's chests are its own; the ore still goes where the errand says (to the player or the storage chest).
+5. **Any ore that shows in his own tunnel he takes**, diamonds and emeralds too. He still can't be sent for diamonds or emeralds ("get me diamonds" stays a no); only ore he uncovers while mining for something else, and those count against the daily limit for their rarity.
+
+### Steps
+1. Staircase down to the ore's level and back up (the stairs stay), torches on the left; stop at water, lava or a drop.
+2. A straight tunnel at that level, taking ore in the walls, floor and roof; gravel overhead first; lava blocked off.
+3. Branch tunnels in the offset-level layout (5 blocks apart on a level, levels 3 apart and shifted by 3); the mine remembered and reused.
+4. The mine's room with its chests for the dug stone and dirt; the entrance marked.
+
+### Step 1 notes (2026-12-16, probe bot before the playtest)
+- New "mine" tool ("dig a mine for iron"), ore only: coal 40, copper 48, iron 16, lapis 0, gold -16, redstone -58. Needs 4 torches like a cave. A queued mine stays a mine.
+- He digs the way the asking player faces, or the next clear way if a tree is in the first few steps. He won't start on leaves or logs.
+- Stops: water, lava, a cave (cave air), a drop (nothing to stand on: noise caves are plain air), something built, a trunk or other non-natural block, a worn-out pickaxe, 160 steps.
+- Steps are walked directly, down and back up: the pathfinder took 5 to 7 s per one-block step and once couldn't find the way up a single step. Now it's about 2.5 s a step, digging included.
+- The dig waits while a torch goes up: before that, about half the torches failed (the pickaxe went up instead).
+- Probe runs: 14, 29, 38, 10 and 55 steps, stopping at caves, water and a worn-out stone pickaxe. Back at the exact top every time. Test stairs filled back in.
+- For later steps:
+  - Caves are common, so many mines stop short of the ore level. Step 2 could go round them.
+  - A stone pickaxe lasts about 55 steps.
+  - Ore of another kind (copper on an iron mine) is kept but not counted or handed over yet.
+  - 2 stacks of cobblestone per 60 steps: the mine room's chests (step 4) matter.
+
+### Step 1 playtest fixes (2026-12-17)
+- He stopped for full pockets, but the model passed on "tunnels next" instead. Now he won't set off with fewer than 6 empty slots, and the summary says why he stopped short.
+- A cave beside the stairs (plain air) didn't stop him. Now any opening beside a step that isn't his own stairs, a torch or open sky counts as a cave.
+- On spruce leaves he refused to start. Now he walks to bare ground within 6 blocks.
+- Spawn protection: within 16 of the world spawn the server undid his digs. Now no mine there, and no errand digging there. A dig the server puts back stops him.
+- Ghost stairs: gravel fell back into a step, and pathfinder.goto "succeeds" when it finds no path at all. He never moved, and dug 23 steps out of reach that the server ignored. He thought he'd reached y 19. Fixes:
+  - Each step is dug again until it stays clear.
+  - His position is checked after every step.
+  - Digging out of reach stops him.
+  - Probe from the same gravel: 41 digs, all confirmed by the server, down to y 16.
+- Ore in the walls, floor or roof of each step is taken. Not his floor, not the step behind, not ore beside water or lava.
+
+### Step 2 notes (2026-12-17, probe bot before the playtest)
+- At the ore level he digs a tunnel 1 wide and 2 high, straight on, until he has the count asked for or the tunnel is 32 long (`tunnel_end`). Then he walks back out.
+- Openings are sealed before he digs next to them, with a block of the stone or earth he carries, placed against the far face of the cell he's about to dig:
+  - water or lava beside the way
+  - a cave opening
+  - a missing or wet floor
+
+  His seals are marked as his own (`marks.sealed`), so the cobblestone doesn't count as a player's build. If a step's own cells are open cave, he still stops.
+- Ore in the tunnel floor is taken once he's past it, and the hole is filled.
+- Other ore is counted against its own daily limit and handed over or stored with the rest (decision 5).
+- Probe runs:
+  - Iron: stopped at a big cave at y 33 after sealing 3 openings.
+  - Coal: 24 steps to y 40 and 32 blocks of tunnel, in under 4 minutes. 7 coal, 5 raw copper and 1 raw iron; floor holes filled.
+
+  Both test mines filled in.
+
+### Step 2 playtest fixes (2026-12-17)
+- He stopped his coal mine at nightfall. Mines now ignore the night: he's underground with torches.
+- "ok go ahead" after that got a `plan_build`, because nothing could resume the mine. A mine stopped for being hurt, full, knocked out or called back now waits in his queue (paused), and "carry on" sends him back. The prompt routes "go ahead" after a stopped errand to `carry_on_errands`.
+- Going back to his own mine (decision 1, brought forward from step 3):
+  - A mine request goes to his nearest mine for that level within 128 blocks. He walks down it and carries on from its bottom.
+  - "Here" (a new `here` option on the tool) starts a new one unless he's at a mine's entrance.
+  - mines.json now stores the level.
+  - Probe: stopped after 11 steps, asked again, walked down the 11 and dug 11 more.
+  - Each visit takes the tunnel another 32. Without that, a finished tunnel ended at once.
+- Coal left in the walls: he took only ore touching the stairs. Now:
+  - He follows each vein, as far as he can reach and up to 16 blocks.
+  - Walking down an old mine, he takes what's left in its walls.
+  - Drops in holes he can't get into: the pathfinder digs him to them through natural stone, never a step's floor, then he goes back to his step.
+  - Probe: 15 copper ore gave 53 raw copper, 11 iron ore gave 11 raw iron. Before, 16 coal ore gave 4 coal.
+
+### Step 4 notes (2026-12-17, probe bot before the playtest)
+
+Done before step 3: the mine room and the entrance.
+- **Entrance:** a torch on the ground beside the top step, on the right going in, or the left if there's no room on the right. Old mines get one on his next visit if there is no torch there yet.
+- **Mine room:**
+  - When his pockets are down to 2 empty slots, he digs a pocket 2 long and 2 high beside where he stands, on the right (opposite the torches). He puts the chests he carries on its floor. Two chests make a double chest (54 stacks).
+  - He empties his stone, earth and gravel into it and keeps 32 cobblestone for sealing.
+  - The room is saved with the mine. Next time his pockets fill, he walks back along his mine to it, empties them, and walks back to carry on.
+  - He also empties his pockets when he passes the room on the way down.
+  - If his pockets are full of stone, he can still go back to a mine that has a room.
+- **Stop reasons:**
+  - `no_chest`: no chest to build the room with. He asks for two and waits in the queue for "carry on".
+  - `no_room`: no safe spot beside the mine for a room.
+  - `store_full`: the room's chests are full.
+- **His own blocks:**
+  - His chests are marked (`marks.chests`), so they don't protect the rock around them and nothing breaks them.
+  - The air over the chests counts as his own, not as a cave.
+- **Fixes the probe found:**
+  - Fetching a drop dug out the floor two steps ahead, and he stood in the hole. The floors of the next 4 steps are now kept.
+  - A seal against a block that was already gone clicked air, and the server put the cobblestone in the tunnel. Seals now go only against solid blocks: the cell he's about to dig, or any solid block next to the hole that he can reach.
+- **Probe results:**
+  - He built the room, with 2 chests on the right, at y 41 on the stairs.
+  - He emptied his pockets on the way past the room (1,792 gravel).
+  - With his pockets filling in the tunnel, he walked 11 blocks back, stored 1,280, then came back and dug on.
+  - When the chests were full, he kept the rest and carried on.
+- **Playtest fix (iron mine):** walking down his old iron mine he ran on past his step.
+  - The next step down is open, so nothing stopped him. He lost his place 5 steps further down and stopped as "blocked". Going back up, the pathfinder found no path (a zombie he'd been fighting), so he stayed down there.
+  - Now he steers onto the middle of each step. Probe: 37 steps down and back up with no misses.
+  - If he still ends up further down his mine, he carries on from there.
+  - The pathfinder gets a second try after a fight.
+  - The walk back up starts from wherever he actually is.
+- **Playtest fix (spawn area):** his east iron mine ran into the spawn area at y 26. He reported it as "a sandstone wall".
+  - Now he stops with the real reason.
+  - That mine is marked as ended, and he won't go back to it.
+  - New mines don't head toward the spawn area if their stairs and tunnel would reach it.
+- **Playtest fix (messages):**
+  - He only says he came back up if he really did.
+  - The persona's example Y-level was "Y -59", so the model said "Y -16" for y 16. The example now shows both signs.
+- **Playtest fix (left at his mine):**
+  - Back from the iron mine with nothing, he stood at the entrance. At dusk a zombie killed him there.
+  - Errands with nothing to hand over now bring him back to the player too.
+- **Playtest (north iron mine):** the new stepping took him down all 54 steps without missing one.
+  - He dug the tunnel 32 blocks along y 16.
+  - It ran through a cave, so he sealed 67 openings.
+  - He found no iron.
+- **Left for later:** a second room, or more chests, when the room is full.
+
+### Step 3 notes (2026-12-17, probe bot before the playtest)
+
+- **Layout (decided 2026-12-17):** one corridor, with mixed levels.
+  - The corridor is the tunnel along the ore's level.
+  - Every 6 blocks along it, a branch goes off each side on the corridor's level.
+  - Halfway between those, one side's branch climbs 3 steps to the level above and the other side's drops 3 to the level below. The sides swap each time.
+  - Seen end-on, that's the offset 5-space layout. The levels above and below get half as many branches.
+  - Branches are 16 blocks long.
+- **A visit:**
+  - He digs the branches he hasn't dug yet, in order, as he passes them, and then carries the corridor on.
+  - At most 8 branches a visit. He stops walking down once he's dug them.
+  - Each branch is saved with the mine (`branches: ["3L", "3R", "6L", ...]`).
+- **In a branch:** the same rules as the corridor (seals, ore and veins, torches on the left going in).
+  - Water, lava or a cave just ends that branch.
+  - Being hurt, stopped, out of torches or out of pickaxes ends the errand.
+  - If his pockets fill, he goes back to the corridor, empties them into the room and digs that branch again.
+- **Dead ends:**
+  - Stairs stopped by a cave, water, lava, a build or the spawn area: the mine is ended, and next time he starts a new one. A probe mine kept stopping at the same cave.
+  - A corridor stopped the same way: he still digs its branches, then the mine is ended.
+- **Fixes the probe found:**
+  - Picking up coal drops, the pathfinder dug him down below his stairs, and he couldn't get back.
+    - Now he doesn't go after drops more than a block below his feet.
+    - He returns from fetching drops with digging still allowed.
+    - He checks he's back on his step before the next one.
+    - Climbing out from off his path, he goes to the nearest step of it first.
+  - The step code turned jumping off at once; it now jumps until he's up the step.
+- **Probe results:**
+  - He walked 58 steps back down his mine.
+  - He dug branches up to y 43, down to y 37 and level at y 40.
+  - He got 193 raw copper from a big vein.
+  - Two iron pickaxes wore out on the fourth branch: he stopped with need_tool and climbed out.
+
+- **Playtest (coal mine):** 8 branches dug, 3 of them stopped at the spawn area.
+  - He got 6 coal, 35 raw copper and 6 raw iron.
+  - He built the room and stored 826 blocks, but it got only 1 chest: an old ore hole under the first chest's spot. Fixes:
+    - The hole is filled first.
+    - A one-chest room gets its second chest the next time he empties his pockets there, if he has a chest.
+  - He came out with about 200 more stone from the branches. He now empties his pockets into the room on the way out too.
+
+- **Playtest (coal mine, again):**
+  - He added the second chest and stored 218 blocks on the way down and 35 on the way out.
+  - His last pickaxe wore out before any new branch, so he found no coal, only copper from his old ore holes.
+  - The model left the pickaxe out of what he said. The brain now tells it to say what he needs to carry on.
+
+- **Playtest (branch mine), fixes:**
+  - The two chests faced different ways and didn't join. He turned to look at each spot, so the second was placed looking diagonally. Now he faces into the room and places both without turning, so they face the corridor.
+  - The room blocked a branch's entrance. It now goes 1 or 2 blocks past a branch's place, between two branches, walking back along the corridor to there if need be. A second chest never goes in a branch's entrance.
+  - The corridor got no torches, because the branches' torches lit it. Now a torch goes on its left wall every 9 blocks whatever the light. It's 1 past a branch's place, so no branch digs its wall away.
+  - The coal mine's room was moved by RCON. The chests are now at (-129, 40, -747) and (-128, 40, -747), facing north and joined, with all 24 stacks. Branch 3R's entrance is open again.
+
+- **Playtest (north iron mine, branches):**
+  - He walked 169 blocks down and dug 7 branches. The first corridor torch went up.
+  - He got 14 raw iron, 23 raw copper and 7 raw gold.
+  - The brain's 10-minute errand limit called him back. Mines now get 20 minutes, and a mine called back for time waits in his queue for "carry on" like any other stopped mine.
+- **Playtest (redstone mine):**
+  - The mine stopped part way down for chests, with no redstone found. Its 16 waited in his queue and still counted against the 16-a-day limit, so every new "mine for redstone" was refused.
+  - Now, when he's free, a player asking again for the same thing takes over their own waiting errand for it, so it isn't counted twice. While he's busy, asking again still queues a second errand.
+- **Code review fixes (PR 18):**
+  - The corridor always starts at the foot of the stairs. The first visit had counted from the block after it, so later visits put branches, torches and the room a block out.
+  - A visit that stops short (8 branches dug, a fight, hurt) keeps the mine's bottom where it went before. A mine of any length stays his: before, a stopped visit could make one look shorter and end it, or lose it.
+  - Ore in his way that his pickaxe can't take (iron with a wooden one) is dug through. Stopping for a better pickaxe sent him straight back with the one he had, again and again.
+  - A branch into ground the server won't let him break ends just that branch, not the errand or the corridor.
+  - Ore in a floor with a cave under it is left, so there's no hole in his way.
+  - Taking over a waiting errand keeps to what's left of the day's limit, takes over only the same item (a mine for a mine), and leaves the rest waiting if fewer were asked for.
+  - The day the limits count towards only moves forward: '/time set day' sets the game's day count back to 0.
+  - No branches down into bedrock (a redstone mine's lower level). He builds a room back along the corridor and unloads in one trip. He doesn't go back to the room after every step when his pockets are full of things he doesn't store. A death mid-mine keeps what he dug.
+  - Not changed: diamonds and emeralds he finds have no daily limit to count against (decision 5), as he can't be sent for them.
+  - Diamond or emerald ore his pickaxe can't take: he never digs through it (it would be lost). He stops, leaves it whole, and the errand ends, saying where it is and that it needs an iron pickaxe or better.
+- **To do: diamonds and emeralds (decided 2026-12-18):** when Steve uncovers diamond or emerald ore, he summons a player to come and dig it, and he never destroys it by using the wrong pickaxe. For now he only stops and says so (above). Still to plan: how he calls them (chat, or going to fetch them), whether he waits by it, and whether he takes it himself when his pickaxe can.
+
 ## Open questions
 
 - Character name and personality? See below
 - Is the Java port 25565 currently forwarded on your router, and do Java players join only from the LAN? NO
 - Who plays — are there kids on the server (affects tone and content limits)? YES, a 10-year-old, so everything stays kid-friendly
 - Should rewards be generous (fun) or scarce (keeps survival meaningful)? Scarce, but with options for quick quests when play time is restricted.
+- Daily limits (2026-12-17): they count Minecraft days, resetting each time the sun comes up in the game (or everyone sleeps), not real days.
 - Mining and making (2026-12-09):
   - Who can send Steve on errands and builds? Any player.
   - Limits? Diamonds and emeralds are off limits; daily limits depend on how rare the item is.

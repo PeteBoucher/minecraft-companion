@@ -34,8 +34,33 @@ CRAFTABLE = ("stone", "wooden")  # tool materials Steve makes himself at a craft
 WOOD_FOR_A_TOOL = 3  # logs: enough planks and sticks for any wooden or stone tool
 # What he builds a pillar of to climb a tall tree, as the body chooses (logs too, of a wood not gathered)
 CLIMB_BLOCKS = ("scaffolding", "dirt", "cobblestone", "cobbled_deepslate", "stone", "gravel", "sand")
-TORCHES_FOR_A_CAVE = 4  # he won't go into caves for ore with fewer: he lights the way (left wall going in)
+TORCHES_FOR_A_CAVE = 4
+# The level each ore is best found at: where his mine's staircase goes down to (milestone 9).
+MINE_RESUMES = {"hurt", "full", "died", "stopped", "no_chest"}  # a mine stopped for these waits for "carry on"
+ORE_LEVEL = {"coal": 40, "raw_copper": 48, "raw_iron": 16, "lapis_lazuli": 0, "raw_gold": -16, "redstone": -58}
+MINE_WHY = {
+    "water": "he came to water and didn't dig into it (it would flood his stairs)",
+    "lava": "he came to lava and didn't dig into it",
+    "cave": "he broke through into a cave, so he stopped there",
+    "drop": "there was a hole in front of him (a cave or a drop he could fall down)",
+    "built": "he came to something built under the ground (an old mineshaft or dungeon) and left it alone",
+    "stuck": "he couldn't step down onto the next step (something in the way he couldn't get past)",
+    "unloaded": "the ground ahead wasn't loaded",
+    "too_far": "the staircase got as long as he'll dig one (160 steps)",
+    "far": "he couldn't find his way back to his mine",
+    "blocked_mine": "the way down his old mine was blocked (filled in, or something in the way)",
+    "refused": "the server kept putting the blocks back: he isn't allowed to break blocks there",
+    "no_chest": ("his pockets filled up with the stone he dug and he has no chest to build a store room in his mine "
+                 "with: give him two chests to keep and say carry on"),
+    "no_room": "his pockets filled up with stone and there was no safe spot beside his mine to dig a store room in",
+    "store_full": "the chests in his mine room are full of stone",
+    "lost_branch": "he couldn't get back out of a side tunnel to his corridor",
+    "dead_end": "his mine can't go any further (its corridor ends at a cave, water or lava) and its side tunnels are all dug",
+    "spawn": ("his mine reached the spawn area (16 blocks around the world spawn), where the server doesn't let him "
+              "break blocks"),
+}  # he won't go into caves for ore with fewer: he lights the way (left wall going in)
 ERRAND_MAX_S = 600  # he comes back with what he has after 10 minutes
+MINE_MAX_S = 1200  # a mine takes longer: walking down a long one and 8 side tunnels went past 10 minutes
 BODY_BUSY_RETRY_S = 10  # the body was busy with its own job (a crater): the queue tries again this often
 WAIT_FOR_TOOL_S = 300  # an errand he couldn't start for want of a tool starts by itself if he's given one this soon
 STORAGE_ZONE = 8  # blocks around the storage chest Steve never digs
@@ -144,6 +169,8 @@ class Request:
     item: str
     count: int
     deliver: str = "me"  # "me" (hand it to the player), "chest" (the storage chest) or "build" (he keeps it to build with)
+    mine: bool = False  # dig his own mine for it (milestone 9), not just take what shows in caves
+    here: bool = False  # a new mine here, not back to his own mine for that level
 
     def __post_init__(self):
         object.__setattr__(self, "deliver", self.deliver if self.deliver in ("chest", "build") else "me")
@@ -153,6 +180,9 @@ class Request:
 class Queued:
     id: int
     request: Request
+
+
+TIME_JUMP = 1000  # the time of day set back by more than this (ticks) is a new day: not '/time set day' at dawn
 
 
 class ErrandStore:
@@ -181,6 +211,8 @@ class ErrandStore:
                 PRIMARY KEY (day, key)
             )""")
         self._db.execute("CREATE TABLE IF NOT EXISTS flags (name TEXT PRIMARY KEY, value INTEGER NOT NULL)")
+        if "mine" not in {row[1] for row in self._db.execute("PRAGMA table_info(queue)")}:
+            self._db.execute("ALTER TABLE queue ADD COLUMN mine INTEGER NOT NULL DEFAULT 0")
         self._db.commit()
 
     def storage(self) -> tuple[int, int, int] | None:
@@ -195,20 +227,20 @@ class ErrandStore:
     # ---- the queue ----
 
     def queue(self) -> list[Queued]:
-        rows = self._db.execute("SELECT id, player, item, count, deliver FROM queue ORDER BY id").fetchall()
-        return [Queued(row[0], Request(*row[1:])) for row in rows]
+        rows = self._db.execute("SELECT id, player, item, count, deliver, mine FROM queue ORDER BY id").fetchall()
+        return [Queued(row[0], Request(*row[1:5], mine=bool(row[5]), here=row[5] == 2)) for row in rows]
 
     def enqueue(self, r: Request, first: bool = False) -> int:
         """Adds to the end (or the front: one that was next and has to wait a moment); returns its place
         in the queue (1 is next)."""
         if first:
-            self._db.execute("INSERT INTO queue (id, player, item, count, deliver, added) "
-                             "VALUES ((SELECT COALESCE(MIN(id), 1) - 1 FROM queue), ?, ?, ?, ?, ?)",
-                             (r.player, r.item, r.count, r.deliver, time.time()))
+            self._db.execute("INSERT INTO queue (id, player, item, count, deliver, added, mine) "
+                             "VALUES ((SELECT COALESCE(MIN(id), 1) - 1 FROM queue), ?, ?, ?, ?, ?, ?)",
+                             (r.player, r.item, r.count, r.deliver, time.time(), int(r.mine) + int(r.mine and r.here)))
             self._db.commit()
             return 1
-        self._db.execute("INSERT INTO queue (player, item, count, deliver, added) VALUES (?, ?, ?, ?, ?)",
-                         (r.player, r.item, r.count, r.deliver, time.time()))
+        self._db.execute("INSERT INTO queue (player, item, count, deliver, added, mine) VALUES (?, ?, ?, ?, ?, ?)",
+                         (r.player, r.item, r.count, r.deliver, time.time(), int(r.mine) + int(r.mine and r.here)))
         self._db.commit()
         return len(self.queue())
 
@@ -231,7 +263,32 @@ class ErrandStore:
         self._db.execute("INSERT OR REPLACE INTO flags (name, value) VALUES ('paused', ?)", (int(value),))
         self._db.commit()
 
+    def flag(self, name: str) -> int | None:
+        row = self._db.execute("SELECT value FROM flags WHERE name = ?", (name,)).fetchone()
+        return row[0] if row else None
+
+    def set_flag(self, name: str, value: int) -> None:
+        self._db.execute("INSERT OR REPLACE INTO flags (name, value) VALUES (?, ?)", (name, int(value)))
+        self._db.commit()
+
     # ---- daily limits ----
+
+    def next_day(self, day: int, time_of_day: int | None) -> int:
+        """The day his limits count towards, from the game's day count and time of day. Only ever forward:
+        '/time set day' puts the game's day count back to 0 (and on day 0 again, only the time of day
+        jumps back), so the game's own count alone could stay on one day for good."""
+        n, seen, then = self.flag("day_n"), self.flag("day_seen"), self.flag("day_time")
+        if n is None or seen is None:
+            n = day  # the first time: the game's own day (the counts kept so far are under it)
+        elif day > seen:
+            n += day - seen
+        elif day < seen or (time_of_day is not None and then is not None and time_of_day < then - TIME_JUMP):
+            n += 1  # the time set back: morning again, a new day
+        self.set_flag("day_n", n)
+        self.set_flag("day_seen", day)
+        if time_of_day is not None:
+            self.set_flag("day_time", time_of_day)
+        return n
 
     def gathered(self, day: str, key: str) -> int:
         row = self._db.execute("SELECT count FROM gathered WHERE day = ? AND key = ?", (day, key)).fetchone()
@@ -259,6 +316,7 @@ class Errand:
     timed_out: bool = False
     day: str = ""  # the day it counts towards the daily limit
     then: Request | None = None  # wood for a tool: he keeps it, makes the tool, then does this errand
+    mine: bool = False  # his own mine (a staircase down), not ore he can see
 
 
 def _fail(message: str) -> dict:
@@ -268,9 +326,10 @@ def _fail(message: str) -> dict:
 class Errands:
     def __init__(self, book: GatherBook, store: ErrandStore, body: Body, game: Game,
                  call: Callable[[str], str] = lambda n: n, clock: Callable[[], float] = time.monotonic,
-                 today: Callable[[], str] = lambda: time.strftime("%Y-%m-%d")):
+                 today: Callable[[], str] | None = None):
         self._book, self._store, self._body, self._game, self._call, self._clock = book, store, body, game, call, clock
-        self._today = today
+        self._fixed_today = today  # tests: a fixed day
+        self._day = ""  # the Minecraft day, from the body (see _refresh_day)
         self.current: Errand | None = None
         self._finishing = False  # handing over the last errand's haul: the next one waits for that
         self._needs_tool: tuple[Request, float] | None = None  # an errand waiting for a gift of a tool, and since when
@@ -305,10 +364,29 @@ class Errands:
     def has_work(self) -> bool:
         return self.busy or bool(self._store.queue())
 
-    def left_today(self, what: Gatherable) -> int:
-        """How many more of this Steve may gather today, after what he's already out for or promised."""
+    def _today(self) -> str:
+        """The day his daily limits count towards: the Minecraft day (decided 2026-12-17: they reset each
+        sunrise in the game, not at midnight), or the real date until the body has said which day it is."""
+        if self._fixed_today:
+            return self._fixed_today()
+        return self._day or time.strftime("%Y-%m-%d")
+
+    async def _refresh_day(self) -> None:
+        if self._fixed_today:
+            return
+        try:
+            world = await self._body.request("world", timeout=2.0)
+        except Exception:  # the body isn't there: keep the last one
+            return
+        day, now = world.get("day"), world.get("time")
+        if isinstance(day, int):
+            self._day = f"minecraft-day-{self._store.next_day(day, now if isinstance(now, int) else None)}"
+
+    def left_today(self, what: Gatherable, leaving: set[int] = frozenset()) -> int:
+        """How many more of this Steve may gather today, after what he's already out for or promised
+        (less the waiting errands in `leaving`: the ones a new request takes over)."""
         key = what.limit_key
-        waiting = [q.request for q in self._store.queue()]
+        waiting = [q.request for q in self._store.queue() if q.id not in leaving]
         if self.current:
             if self.current.what.limit_key == key:
                 promised = self.current.count
@@ -325,30 +403,45 @@ class Errands:
         name = "logs of any wood" if what.limit_key == "logs" else what.name
         if trimmed:
             return f"Only {count}, because that's all that's left of today's limit ({what.daily_limit} {name} a day)"
-        return f"He can gather {left} more {name} today, {what.daily_limit} a day being the limit"
+        if left == 0:
+            return f"That's all the {name} he'll gather today ({what.daily_limit} a day being the limit)"
+        return f"After this he can gather {left} more {name} today, {what.daily_limit} a day being the limit"
 
-    async def start(self, player: str, item: str, count: int, deliver: str) -> dict:
+    async def start(self, player: str, item: str, count: int, deliver: str, mine: bool = False,
+                    here: bool = False) -> dict:
         """A player asks for an errand: it joins the end of the queue if he's busy, otherwise he sets off
         now. (Idle with a paused queue, a new request still goes now: the player asking is right there.)"""
+        await self._refresh_day()
         what = self._book.find(item)
         if what is None:
             if any(word in item.lower() for word in ("diamond", "emerald")):
                 return _fail("diamonds and emeralds are treasure players find themselves: Steve never gathers those")
             return _fail(f"Steve can't gather {item!r} yet. He can gather: {', '.join(self._book.names())}")
+        if mine and what.item not in ORE_LEVEL:
+            return _fail(f"Steve only digs a mine for ore ({', '.join(self._book.items[k].name for k in ORE_LEVEL)}); "
+                         f"for {what.name} he can just gather it")
         asked = int(count or 0) or 16
         count = max(1, min(asked, MAX_COUNT))
         stack = f"One stack ({MAX_COUNT}) per errand. " if asked > MAX_COUNT else ""
-        left = self.left_today(what)
+        # Free, he sets off now: the same player's waiting errand for it (a mine stopped for chests) is this
+        # one again, so its promise doesn't count twice against the limit (playtest: redstone refused, none found)
+        # Only the same thing (a mine for a mine, the same item): "get me birch logs" isn't the oak waiting.
+        going_now = not self.busy and not (self._store.queue() and self._clock() < self._body_busy_until)
+        again = [q for q in self._store.queue() if going_now and q.request.player == player
+                 and q.request.item == what.item and q.request.mine == mine]
+        left = self.left_today(what, leaving={q.id for q in again})
         if left <= 0:
             return _fail(f"Steve has gathered all the {what.name} he will today ({what.daily_limit} a day for everyone "
-                         f"together, {what.rarity} as it is). He can do more tomorrow")
+                         f"together, {what.rarity} as it is). He can do more once the sun comes up again in the game")
         trimmed = count > left
         count = min(count, left)
         if deliver == "chest" and self._store.storage() is None:
             return _fail("there's no storage chest yet: someone has to look at a chest and say 'Steve, this is the "
                          "storage chest' first (or he can bring it to them instead)")
-        limit = stack + self._limit_note(what, count, left - count, trimmed)
-        request = Request(player, what.item, count, deliver)
+        # The limit only when it's close: "he can gather 43 more after this" came out as "off for 43 more coal"
+        close = trimmed or left - count < count
+        limit = stack + (self._limit_note(what, count, left - count, trimmed) if close else "")
+        request = Request(player, what.item, count, deliver, mine=mine, here=here)
         # The body busy with its own job (a crater) and one already waiting for it: behind that one
         if self.busy or (self._store.queue() and self._clock() < self._body_busy_until):
             if len(self._store.queue()) >= MAX_QUEUE:
@@ -362,9 +455,15 @@ class Errands:
                         "near, or someone can give him one.")
             return {"ok": True, "message": f"Steve keeps going with {doing} first. {count} {what.name} for "
                                            f"{self._call(player)} is number {place} in his queue: he starts it by "
-                                           f"himself after that, not now.{tool} {limit}"}
+                                           f"himself after that, not now.{tool} {limit}".rstrip()}
         result = await self._set_off(request, what)
-        if result["ok"]:
+        if result["ok"] and again:
+            for q in again:
+                self._store.dequeue(q.id)
+            # Asked for fewer than was waiting: the rest still waits (as much of it as today's limit allows).
+            if (rest := min(sum(q.request.count for q in again) - count, left - count)) > 0:
+                self._store.enqueue(replace(again[0].request, count=rest), first=True)
+        if result["ok"] and limit:
             result["message"] += f". {limit}"
         return result
 
@@ -377,9 +476,9 @@ class Errands:
     async def _set_off(self, r: Request, what: Gatherable) -> dict:
         """Starts an errand, first making the tool it needs if he hasn't got one: at a crafting table
         near him, from what he carries, or from wood he chops for it first. Caves need torches too."""
-        if what.how == "cave" and (torches := await self._torches()) < TORCHES_FOR_A_CAVE:
+        if (what.how == "cave" or r.mine) and (torches := await self._torches()) < TORCHES_FOR_A_CAVE:
             self._needs_tool = (r, self._clock())  # torches given to him start it
-            return _fail(f"to look for {what.name} in caves Steve needs some torches (at least {TORCHES_FOR_A_CAVE}; "
+            return _fail(f"to look for {what.name} {'in his mine' if r.mine else 'in caves'} Steve needs some torches (at least {TORCHES_FOR_A_CAVE}; "
                          f"he has {torches}): he lights the way, on the left wall going in, so they point the way out. "
                          f"Ask {self._call(r.player)} to give him some to keep")
         if await self._has_tool(what):
@@ -427,9 +526,15 @@ class Errands:
         if (chest := self._store.storage()) is not None:
             protect.append({"x": chest[0], "y": chest[1], "z": chest[2], "r": STORAGE_ZONE})
         # Set before asking the body: it can finish (nothing to dig, no room) before it even answers.
-        self.current = Errand(r.player, what, r.count, r.deliver, self._clock(), day=self._today(), then=then)
-        result = await self._body.request("gather", item=what.item, items=list(what.counts), blocks=list(what.blocks),
-                                          count=r.count, how=what.how, protect=protect)
+        self.current = Errand(r.player, what, r.count, r.deliver, self._clock(), day=self._today(), then=then,
+                              mine=r.mine)
+        if r.mine:  # back to his own mine for that level, or a new one the way the player looks
+            result = await self._body.request("mine", item=what.item, items=list(what.counts), y=ORE_LEVEL[what.item],
+                                              count=r.count, protect=protect, username=r.player, here=r.here,
+                                              timeout=20.0)
+        else:
+            result = await self._body.request("gather", item=what.item, items=list(what.counts),
+                                              blocks=list(what.blocks), count=r.count, how=what.how, protect=protect)
         if not result["ok"]:
             if self.current and self.current.what is what:
                 self.current = None
@@ -447,6 +552,15 @@ class Errands:
                                            f"chop {r.count} logs to make one at the crafting table; then he'll gather "
                                            f"{then.count} {later.name} for {self._call(then.player)}. He's left "
                                            f"{self._call(r.player)}'s side for now"}
+        if r.mine and result.get("old"):
+            return {"ok": True, "message": f"Steve is going back to his own mine for {what.name} ({result['message']}) "
+                                           f"to carry on digging it at y {ORE_LEVEL[what.item]}. He's left "
+                                           f"{self._call(r.player)}'s side for now"}
+        if r.mine:
+            return {"ok": True, "message": f"Steve is digging a mine for {what.name}: a staircase down to y "
+                                           f"{ORE_LEVEL[what.item]}, where it's best found, lighting it with torches. "
+                                           f"The stairs stay for anyone to use. He's left {self._call(r.player)}'s "
+                                           "side for now"}
         where = {"chest": "put them in the storage chest",
                  "build": f"come back and build with them for {self._call(r.player)}"}.get(
             r.deliver, f"bring them back to {self._call(r.player)}")
@@ -462,7 +576,7 @@ class Errands:
         r = waiting[0]
         if await self._game.check_player(r.player) is None:
             return None
-        result = await self.start(r.player, r.item, r.count, r.deliver)
+        result = await self.start(r.player, r.item, r.count, r.deliver, mine=r.mine, here=r.here)
         if not result["ok"]:
             self._needs_tool = None  # still not the right tool: don't keep retrying on every gift
             return None
@@ -555,7 +669,7 @@ class Errands:
         """Too long out: he stops and comes back with what he has. Free: he goes back to an errand
         that was waiting for torches or a tool once he has them, else starts the next errand."""
         e = self.current
-        if e and not e.timed_out and self._clock() - e.started > ERRAND_MAX_S:
+        if e and not e.timed_out and self._clock() - e.started > (MINE_MAX_S if e.mine else ERRAND_MAX_S):
             e.timed_out = True
             log.info("errand took too long; stopping")
             await self._body.request("stop_work")
@@ -618,6 +732,7 @@ class Errands:
 
     async def _start_within_limit(self, r: Request, what: Gatherable, tool_made: bool = False) -> dict:
         """Starts an errand that was promised earlier, trimmed to what today's limit still allows."""
+        await self._refresh_day()
         count = min(r.count, self.left_today(what))
         if count <= 0:
             return _fail(f"he's gathered all the {what.name} he will today")
@@ -642,12 +757,22 @@ class Errands:
             last = events[-1]
             events[-1] = replace(last, message=last.message.replace(" Tell them in one short sentence.", "")
                                  + f" Still in his queue: {listed}.{then}. Tell them in one or two short sentences.")
+        if events and (needs := self._needs(e, str(event.get("reason", "")))):  # the model once left the pickaxe out
+            events[-1] = replace(events[-1], message=events[-1].message + f" Be sure to say he needs {needs} to carry on.")
         return events
+
+    def _needs(self, e: Errand, reason: str) -> str:
+        """What he has to be given before he can go on with this errand, if that's why it stopped."""
+        if reason == "need_tool":
+            return e.what.tool_name() if e.what.tool else "a better tool"
+        return {"dark": "some torches", "no_chest": "two chests"}.get(reason, "")
 
     async def _finish(self, e: Errand, event: dict) -> list[Event]:
         got, reason = int(event.get("got", 0)), str(event.get("reason", ""))
         if got:
             self._store.add_gathered(e.day or self._today(), e.what.limit_key, got)
+        extra = self._found_in_mine(e, event)  # other ore from his own mine: counted too, and handed over
+        items = e.what.counts + tuple(i for i in extra if i not in e.what.counts)
         if e.then:
             return await self._after_wood(e, got, reason)
         if reason == "stopped" and e.timed_out:
@@ -661,27 +786,38 @@ class Errands:
         if reason == "need_tool":
             why = f"{event.get('block', 'that').replace('_', ' ')} needs {e.what.tool_name() if e.what.tool else 'a better tool'}"
         if reason == "none_left" and (climb := int(event.get("climb_need") or 0)) and got < e.count:
-            self._needs_tool, self._climb_need = (Request(e.player, e.what.item, e.count - got, e.deliver),
+            self._needs_tool, self._climb_need = (Request(e.player, e.what.item, e.count - got, e.deliver, mine=e.mine),
                                                   self._clock()), climb
             why = (f"the only trees left near him are too tall to reach from the ground. To fell one he needs {climb} "
                    f"blocks to build a pillar beside it (dirt, stone, gravel, logs of another wood or scaffolding), "
                    f"which he takes away again. Given that to keep "
                    f"(handed over or dropped at his feet), he goes back for the other {e.count - got} by himself")
         if reason in ("dark", "need_tool") and got < e.count:  # given what he lacks, he goes back for the rest
-            self._needs_tool = (Request(e.player, e.what.item, e.count - got, e.deliver), self._clock())
+            self._needs_tool = (Request(e.player, e.what.item, e.count - got, e.deliver, mine=e.mine), self._clock())
             lacks = "some torches" if reason == "dark" else (e.what.tool_name() if e.what.tool else "a better tool")
             why += (f". Given {lacks} to keep (handed over or dropped at his feet), he goes back for the other "
                     f"{e.count - got} by himself")
         summary = (f"gathered all {got} {e.what.name}" if reason == "done"
                    else f"found none because {why}" if got == 0 and reason == "none_left"
                    else f"stopped after {got} of {e.count} {e.what.name} because {why}")
+        if e.mine:
+            summary = self._mine_summary(e, event, got, reason, why, extra)
+            if reason in MINE_RESUMES and got < e.count:  # it waits in his queue: "carry on" sends him back down
+                self._store.enqueue(Request(e.player, e.what.item, e.count - got, e.deliver, mine=True), first=True)
+                self._store.paused = True
+                summary += (f". His mine waits in his queue: when they say 'carry on' he goes back down it for the "
+                            f"other {e.count - got}")
         if e.what.how == "tree":
             summary += self._trees(event)
         if e.deliver == "build" and self._for_build:
             return await self._for_build(e.player, summary, bool(e.bring_to or e.staying))
-        if got == 0:
+        if got == 0 and not extra:
+            say = ("Tell them in one short sentence, saying how deep he got and why he stopped (the reason given "
+                   "here, not a made-up one)." if e.mine
+                   else "Tell them in one short sentence.")
+            back = await self._rejoin(e.player)  # not left standing where the errand ended (a zombie got him at his mine at dusk)
             return [Event(e.player, "errand", f"Steve's errand for {self._call(e.player)}: he {summary}, so he has "
-                                              "nothing to hand over. Tell them in one short sentence.")]
+                                              f"nothing to hand over{back}. {say}")]
         if e.staying:
             return [Event(e.player, "errand", f"Steve's errand for {self._call(e.player)}: he {summary} and is staying "
                                               f"put with the {e.what.name}; anyone can ask him for it. "
@@ -691,15 +827,78 @@ class Errands:
                                               "them to build with.")]
         to = e.bring_to or e.player
         if e.deliver == "chest" and not e.bring_to:
-            stored = await self._store_in_chest(e.what.counts)
+            stored = await self._store_in_chest(items)
             if stored["ok"] and not stored.get("left"):
                 return [Event(e.player, "errand", f"Steve's errand for {self._call(e.player)}: he {summary} and "
                                                   f"{stored['message']}. Tell them in one short sentence.")]
             summary += (f" and {stored['message']}" if stored["ok"]
                         else f" (he couldn't use the storage chest: {stored['message']})")
-        handed = await self._hand_over(to, e.what.counts)
+        handed = await self._hand_over(to, items)
         return [Event(to, "errand", f"Steve's errand for {self._call(e.player)}: he {summary}. {handed}. "
                                     "Tell them in one short sentence.")]
+
+    def _mine_summary(self, e: Errand, event: dict, got: int, reason: str, why: str, extra: dict[str, int]) -> str:
+        steps, depth, tunnel = int(event.get("steps") or 0), event.get("depth"), int(event.get("tunnel") or 0)
+        sealed, level, name = int(event.get("sealed") or 0), ORE_LEVEL[e.what.item], e.what.name
+        walked = int(event.get("walked") or 0)
+        dug = (f"dug a staircase {steps} steps down to y {depth}" if steps
+               else f"went back down his mine to y {depth}" if walked else "didn't dig any of his staircase")
+        if walked and steps:
+            dug = f"went back down his mine and {dug}"
+        if tunnel:
+            dug += f" and a tunnel {tunnel} blocks long along the bottom"
+        branches = int(event.get("branches") or 0)
+        if branches:
+            dug += f", digging {branches} side tunnels off it on three levels to find ore"
+        if sealed:
+            dug += f", sealing {sealed} openings (water, lava or caves) with stone as he went"
+        if reason == "done":
+            said = f"{dug}, and found all {got} {name}"
+        elif reason == "tunnel_end":
+            said = (f"{dug}, as much as he digs in one go (he carries on from there next time), and found {got} "
+                    f"of the {e.count} {name}")
+        else:
+            block = str(event.get("block") or "something").replace("_", " ")
+            if reason == "blocked":
+                why = f"a {block} was in the way (he only digs through natural stone and earth)"
+            elif reason == "treasure":
+                why = (f"he uncovered {block} and his pickaxe can't take it (it would be lost), so he left it for a "
+                       "player to dig with an iron pickaxe or better: it's at the bottom of his mine")
+            else:
+                why = MINE_WHY.get(reason) or why or reason
+            where = "in the tunnel" if depth is not None and int(depth) <= level else f"short of y {level}"
+            said = f"{dug}, stopping {where} because {why}. He found {got} {name}"
+        if extra:
+            said += ", and also " + ", ".join(f"{n} {self._item_name(item)}" for item, n in extra.items())
+        if event.get("ended"):
+            said += ". That mine can't go any further, so next time he'll start a new one"
+        said += (". He came back up out of the mine" if event.get("out", True)
+                  else ". He couldn't find his way back up and is still down in his mine")
+        stored = sum(int(n) for n in (event.get("stored") or {}).values())
+        if event.get("room") == "built":
+            said += ". When his pockets filled he dug a room beside his mine with chests in it, for the stone he digs"
+        if stored:
+            said += (f". He put {stored} blocks of stone and earth in the chests in his mine room (they stay there, for "
+                     f"anyone who needs stone)")
+        return said
+
+    def _item_name(self, item: str) -> str:
+        what = self._book.find(item)
+        return what.name if what else item.replace("_", " ")
+
+    def _found_in_mine(self, e: Errand, event: dict) -> dict[str, int]:
+        """Ore of other kinds he found in his mine (decision 5): each counts against its own daily limit.
+        Diamonds and emeralds have none: players find those, but one in his own tunnel he brings back."""
+        if not e.mine or not isinstance(event.get("found"), dict):
+            return {}
+        extra = {}
+        for item, n in event["found"].items():
+            if item == e.what.item or not str(n).isdigit() or int(n) <= 0:
+                continue
+            extra[str(item)] = int(n)
+            if (what := self._book.find(str(item))) is not None:
+                self._store.add_gathered(e.day or self._today(), what.limit_key, int(n))
+        return extra
 
     async def _after_wood(self, e: Errand, got: int, reason: str) -> list[Event]:
         """He chopped wood for a tool: he keeps it, makes the tool, and sets off on the errand that needed it."""
@@ -757,6 +956,13 @@ class Errands:
             await asyncio.sleep(1.5)  # let the bot's client load the area
             result = await self._body.request(cmd, timeout=timeout, x=x, y=y, z=z, **params)
         return result
+
+    async def _rejoin(self, player: str) -> str:
+        """Back to the player after an errand with nothing to hand over. -> words for the summary."""
+        if self._come_to is None or await self._game.check_player(player) is None:
+            return ""
+        await self._come_to(player)
+        return f". He's on his way back to {self._call(player)}"
 
     async def _hand_over(self, player: str, items: tuple[str, ...]) -> str:
         if self._come_to is None or self._give_back is None or await self._game.check_player(player) is None:

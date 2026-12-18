@@ -6,7 +6,7 @@ const steve = require('../steve')
 
 const data = require('minecraft-data')('26.1') // only for how much light a block gives
 
-const EMPTY = /^(air|cave_air|water|short_grass|tall_grass|fern)$/
+const EMPTY = /^(air|cave_air|water|short_grass|tall_grass|fern|torch|wall_torch)$/
 
 function fakeWorld ({ at = new Vec3(0, 65, 0) } = {}) {
   const blocks = new Map() // "x,y,z" -> { name, props }
