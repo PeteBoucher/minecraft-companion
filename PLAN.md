@@ -458,6 +458,18 @@ Done before step 3: the mine room and the entrance.
 - **Playtest (redstone mine):**
   - The mine stopped part way down for chests, with no redstone found. Its 16 waited in his queue and still counted against the 16-a-day limit, so every new "mine for redstone" was refused.
   - Now, when he's free, a player asking again for the same thing takes over their own waiting errand for it, so it isn't counted twice. While he's busy, asking again still queues a second errand.
+- **Code review fixes (PR 18):**
+  - The corridor always starts at the foot of the stairs. The first visit had counted from the block after it, so later visits put branches, torches and the room a block out.
+  - A visit that stops short (8 branches dug, a fight, hurt) keeps the mine's bottom where it went before. A mine of any length stays his: before, a stopped visit could make one look shorter and end it, or lose it.
+  - Ore in his way that his pickaxe can't take (iron with a wooden one) is dug through. Stopping for a better pickaxe sent him straight back with the one he had, again and again.
+  - A branch into ground the server won't let him break ends just that branch, not the errand or the corridor.
+  - Ore in a floor with a cave under it is left, so there's no hole in his way.
+  - Taking over a waiting errand keeps to what's left of the day's limit, takes over only the same item (a mine for a mine), and leaves the rest waiting if fewer were asked for.
+  - The day the limits count towards only moves forward: '/time set day' sets the game's day count back to 0.
+  - No branches down into bedrock (a redstone mine's lower level). He builds a room back along the corridor and unloads in one trip. He doesn't go back to the room after every step when his pockets are full of things he doesn't store. A death mid-mine keeps what he dug.
+  - Not changed: diamonds and emeralds he finds have no daily limit to count against (decision 5), as he can't be sent for them.
+  - Diamond or emerald ore his pickaxe can't take: he never digs through it (it would be lost). He stops, leaves it whole, and the errand ends, saying where it is and that it needs an iron pickaxe or better.
+- **To do: diamonds and emeralds (decided 2026-12-18):** when Steve uncovers diamond or emerald ore, he summons a player to come and dig it, and he never destroys it by using the wrong pickaxe. For now he only stops and says so (above). Still to plan: how he calls them (chat, or going to fetch them), whether he waits by it, and whether he takes it himself when his pickaxe can.
 
 ## Open questions
 

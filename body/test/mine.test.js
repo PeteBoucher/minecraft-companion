@@ -2,7 +2,7 @@ const { test } = require('node:test')
 const assert = require('node:assert/strict')
 const { Vec3 } = require('vec3')
 const { fakeWorld } = require('./fake-world')
-const { roomAlong, branchSites, branchStep, clearWay, groundNear, mineFor, minePath, nextStep, openings, oreBeside, rightOf, roomCells, unsafe } = require('../errands/mine')
+const { branchFloors, corridorStart, further, roomAlong, branchSites, branchStep, clearWay, groundNear, mineFor, minePath, nextStep, openings, oreBeside, rightOf, roomCells, unsafe } = require('../errands/mine')
 const { inSpawnArea } = require('../errands/protect')
 
 // Solid stone from y 40 to 64, grass on top; he stands at 0, 65, 0.
@@ -229,4 +229,41 @@ test('his room goes between two branches, never across the way into one', () => 
     for (const cell of [at, at + 1]) assert.deepEqual(branchSites(cell), [], `t ${t}: room cell ${cell} is a branch's place`)
   }
   assert.equal(roomAlong(0), 0) // the foot of the stairs
+})
+
+test('the corridor starts at the foot of the stairs, worked out the same on every visit', () => {
+  // A saved mine (start -147, 70, -714 north to y 16) had its branches keyed from the foot at z -768.
+  assert.equal(String(corridorStart(new Vec3(-147, 70, -714), 'north', 16)), '(-147, 16, -768)')
+  assert.equal(String(corridorStart(new Vec3(0, 50, 0), 'east', 47)), '(3, 47, 0)')
+  // The foot is on his path, and the corridor's first cell 1 along from it.
+  const path = minePath({ start: [0, 50, 0], way: 'east', bottom: [6, 47, 0] })
+  assert.ok(path.some((p) => p.equals(corridorStart(new Vec3(0, 50, 0), 'east', 47))))
+})
+
+test('a visit that stops short keeps the bottom of the mine where it went before', () => {
+  const start = new Vec3(0, 50, 0)
+  const before = new Vec3(20, 40, 0)
+  assert.equal(further(start, 'east', before, new Vec3(14, 40, 0)), before) // 8 branches dug: walked no further
+  assert.equal(String(further(start, 'east', before, new Vec3(25, 40, 0))), '(25, 40, 0)') // dug further
+  assert.equal(further(start, 'east', before, undefined), before) // stopped on his first step down
+  assert.equal(String(further(start, 'north', null, new Vec3(0, 45, -5))), '(0, 45, -5)') // a new mine
+})
+
+test('a long mine dug over many visits is still his: stairs to the limit and a long corridor', () => {
+  const path = minePath({ start: [0, 200, 0], way: 'south', bottom: [0, 40, 600] })
+  assert.equal(path.length, 600)
+  assert.equal(String(path[159]), '(0, 40, 160)') // the foot of the stairs
+  assert.equal(minePath({ start: [0, 200, 0], way: 'south', bottom: [0, 39, 161] }), null) // stairs past the limit
+  assert.equal(minePath({ start: [0, 50, 0], way: 'south', bottom: [0, 45, 3] }), null) // behind the foot
+})
+
+test("the floors protected ahead in a branch follow its steps up or down", () => {
+  // A branch east from (0, 40, 0) climbing to the level above: after its first step, the next two climb.
+  const first = branchStep(new Vec3(0, 40, 0), 'east', 0, 3)
+  assert.deepEqual(branchFloors(first.feet, 'east', 1, 3).map(String), ['(2, 41, 0)', '(3, 42, 0)', '(4, 42, 0)', '(5, 42, 0)'])
+  // Dropping: floors 2 below the feet on the way down, then level.
+  const down = branchStep(new Vec3(0, 40, 0), 'east', 0, -3)
+  assert.deepEqual(branchFloors(down.feet, 'east', 1, -3).map(String), ['(2, 37, 0)', '(3, 36, 0)', '(4, 36, 0)', '(5, 36, 0)'])
+  // Near its end: only the steps it has left.
+  assert.equal(branchFloors(new Vec3(14, 40, 0), 'east', 14, 0).length, 2)
 })

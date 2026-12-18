@@ -1031,3 +1031,56 @@ def test_asking_again_for_a_stopped_mine_takes_it_over_instead_of_hitting_the_li
     assert result["ok"], result["message"]
     assert errands.current.count == 16 and errands._store.queue() == []
     assert errands.left_today(errands._book.find("redstone")) == 0
+
+
+def _paused_redstone_mine(count=16):
+    iron_pick = STONE_PICK_TORCHES.replace("stone_pickaxe", "iron_pickaxe")
+    errands, *_ = make({"data get entity Steve Inventory": iron_pick})
+    errands._store.enqueue(Request("BuilderAlex", "redstone", count, "me", mine=True, here=True))
+    errands._store.paused = True
+    return errands
+
+
+def test_taking_over_a_waiting_mine_keeps_to_what_is_left_of_today():
+    # Review: 10 of the 16 gathered today, the paused mine's 16 taken over: 6, not 16.
+    errands = _paused_redstone_mine()
+    errands._store.add_gathered("2026-12-09", "redstone", 10)
+    result = run(errands.start("BuilderAlex", "redstone", 16, "me", mine=True))
+    assert result["ok"] and errands.current.count == 6 and errands._store.queue() == []
+
+
+def test_asking_for_fewer_than_the_waiting_mine_leaves_the_rest_waiting():
+    errands = _paused_redstone_mine()
+    assert run(errands.start("BuilderAlex", "redstone", 4, "me", mine=True))["ok"]
+    assert errands.current.count == 4
+    assert [(q.request.item, q.request.count, q.request.mine) for q in errands._store.queue()] == [("redstone", 12, True)]
+
+
+def test_only_the_same_thing_is_taken_over():
+    errands, *_ = make()
+    errands._store.enqueue(Request("BuilderAlex", "oak_log", 10, "me"))
+    errands._store.paused = True
+    assert run(errands.start("BuilderAlex", "birch log", 5, "me"))["ok"]
+    assert [q.request.item for q in errands._store.queue()] == ["oak_log"]  # birch isn't the oak waiting
+
+
+def test_the_day_only_goes_forward_whatever_the_time_is_set_to():
+    store = ErrandStore(":memory:")
+    assert store.next_day(134, 18000) == 134  # the first time: the game's own day
+    assert store.next_day(134, 20000) == 134
+    assert store.next_day(135, 100) == 135  # the sun came up
+    assert store.next_day(0, 1000) == 136  # '/time set day' put the game's count back to 0
+    assert store.next_day(0, 13000) == 136
+    assert store.next_day(0, 1000) == 137  # set to morning again, still day 0 in the game
+    assert store.next_day(0, 1500) == 137
+    assert store.next_day(2, 500) == 139  # two nights slept through
+
+
+def test_diamond_ore_he_cannot_take_is_left_for_a_player():
+    errands, *_ = make({"data get entity Steve Inventory": STONE_PICK_TORCHES})
+    assert run(errands.start("BuilderAlex", "iron", 16, "me", mine=True))["ok"]
+    done = run(errands.on_body({"type": "errand_done", "mine": True, "reason": "treasure", "item": "raw_iron",
+                                "got": 0, "want": 16, "depth": 16, "tunnel": 4, "walked": 0,
+                                "block": "deepslate_diamond_ore", "found": {}}))
+    said = done[-1].message
+    assert "deepslate diamond ore" in said and "iron pickaxe or better" in said and "can't go any further" not in said

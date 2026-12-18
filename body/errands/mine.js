@@ -31,11 +31,13 @@ const MAX_STEPS = 160 // from the highest ground to the deepest ore, and some
 const REUSE_RANGE = 128 // how far away his own mine can be for him to go back to it
 const AT_ENTRANCE = 3 // asked for a new mine "here", one of his own this close is the one
 const TUNNEL = 32 // how much further the corridor along the bottom goes each time
+const MAX_CORRIDOR = 2048 // a sanity check on a saved mine, not a limit he digs to
 // Branch mining (step 3): side tunnels off the corridor, BRANCH long, every 3 blocks along it. At every
 // 6th block both sides stay on the corridor's level; halfway between, one side climbs 3 steps to the
 // level above and the other drops 3 to the level below, swapping sides each time. End-on that's the
 // wiki's offset 5-space layout: 5 blocks of rock between branches on a level, levels shifted by 3.
 const BRANCH = 16
+const BEDROCK = -60 // from here down the bedrock is patchy: no branch goes down into it
 const BRANCHES = 8 // side tunnels in one visit
 const LEFT = { north: 'west', west: 'south', south: 'east', east: 'north' }
 const RIGHT = { north: 'east', east: 'south', south: 'west', west: 'north' }
@@ -43,9 +45,14 @@ const RIGHT = { north: 'east', east: 'south', south: 'west', west: 'north' }
 // What stops his mine going any further that way: on the stairs, the mine is done with (the next one
 // is a new mine); along the corridor, it's done once the side tunnels along it are dug.
 const DEAD_END = new Set(['cave', 'water', 'lava', 'drop', 'built', 'blocked', 'spawn', 'refused'])
-const ENDS_ERRAND = new Set(['hurt', 'dark', 'need_tool', 'refused', 'gone', 'done', 'lost_branch'])
+// Not 'refused' (ground the server won't let him break): that ended the errand and marked the whole
+// corridor a dead end, and every visit after tried the same branch again.
+// 'treasure': diamond or emerald ore his pickaxe can't take. Left whole for a player, and the errand
+// ends so they're told (the mine isn't done with: he stops there again until it's gone).
+const ENDS_ERRAND = new Set(['hurt', 'dark', 'need_tool', 'gone', 'done', 'lost_branch', 'treasure'])
 // What he seals openings with: the stone and earth he digs. Not sand or gravel (they'd fall).
 const SEALS = ['cobblestone', 'cobbled_deepslate', 'stone', 'deepslate', 'andesite', 'diorite', 'granite', 'tuff', 'dirt', 'netherrack']
+const PICKAXES = ['wooden_pickaxe', 'stone_pickaxe', 'copper_pickaxe', 'golden_pickaxe', 'iron_pickaxe', 'diamond_pickaxe', 'netherite_pickaxe']
 const VEIN = 16 // ore blocks he follows a vein for, from one step
 const REACH = 4.5 // how far from his eyes he can dig
 const AROUND = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]
@@ -151,11 +158,34 @@ function minePath (mine) {
   if (!COMPASS[mine.way] || !Array.isArray(mine.start) || !Array.isArray(mine.bottom)) return null
   const [dx, dz] = COMPASS[mine.way]
   const bottom = new Vec3(...mine.bottom)
-  let p = new Vec3(...mine.start)
+  const start = new Vec3(...mine.start)
+  const stairs = start.y - bottom.y
+  const foot = start.offset(dx * stairs, -stairs, dz * stairs)
+  const tunnel = (bottom.x - foot.x) * dx + (bottom.z - foot.z) * dz
+  // Any length (a cap once lost a mine dug further over several visits), but it has to add up.
+  if (stairs < 0 || stairs > MAX_STEPS || tunnel < 0 || tunnel > MAX_CORRIDOR || !foot.offset(dx * tunnel, 0, dz * tunnel).equals(bottom)) return null
   const cells = []
-  while (p.y > bottom.y && cells.length < MAX_STEPS) { p = p.offset(dx, -1, dz); cells.push(p) }
-  while (!p.equals(bottom) && cells.length < MAX_STEPS + TUNNEL * 8) { p = p.offset(dx, 0, dz); cells.push(p) }
-  return cells.length && p.equals(bottom) ? cells : null
+  for (let i = 1; i <= stairs; i++) cells.push(start.offset(dx * i, -i, dz * i))
+  for (let i = 1; i <= tunnel; i++) cells.push(foot.offset(dx * i, 0, dz * i))
+  return cells.length ? cells : null
+}
+
+// Where his corridor starts: the foot of the stairs, a step down each block from the entrance to y.
+// Always worked out the same way (the first visit once counted from the block after it, and later
+// visits put every branch, torch and room a block out from where the first had them).
+function corridorStart (start, way, y) {
+  const [dx, dz] = COMPASS[way]
+  const n = start.y - y
+  return start.offset(dx * n, -n, dz * n)
+}
+
+// The further of two places down his mine (`a` may be missing): how far along the way it goes.
+function further (start, way, a, b) {
+  if (!a) return b
+  if (!b) return a
+  const [dx, dz] = COMPASS[way]
+  const far = (p) => (p.x - start.x) * dx + (p.z - start.z) * dz
+  return far(b) > far(a) ? b : a
 }
 
 // His own mine for this level to go back to (decision 1): the nearest within REUSE_RANGE, or, asked
@@ -238,7 +268,8 @@ function goMining (msg, items, y, start, way, walked, mine = null) {
     stored: {}, // what he put in the room's chests, by name
     branches: new Set(Array.isArray(mine?.branches) ? mine.branches : []), // "<t><L|R>": dug
     branchCount: 0, // this visit
-    corridor: null // where the corridor starts: the foot of the stairs
+    corridor: corridorStart(start, way, y), // where the corridor starts: the foot of the stairs
+    deepest: Array.isArray(mine?.bottom) ? new Vec3(...mine.bottom) : null // as far as it went before
   }
   steve.errand.tunnelTo = steve.errand.tunnel + TUNNEL // each visit takes the tunnel TUNNEL further
   const e = steve.errand
@@ -322,7 +353,7 @@ async function runMine (e) {
   for (let i = 0; i < e.walked.length; i++) { // down his old mine to where it ends
     const p = e.walked[i]
     await waitOutFight()
-    if (steve.errand !== e) return
+    if (steve.errand !== e) return keep(e)
     const down = p.y < feet.y
     for (let d = 0; d <= (down ? 2 : 1); d++) e.dug.add(String(p.offset(0, d, 0)))
     if (!await withHands(() => stepTo(p, false)) && !await walkTo(p)) {
@@ -348,7 +379,7 @@ async function runMine (e) {
     e.bottom = p
     if (e.room && p.equals(new Vec3(...e.room.stand)) && storable().length) await unload(e) // passing his room
     const branched = await atCorridor(e, p, ours) // side tunnels he hasn't dug yet
-    if (steve.errand !== e) return
+    if (steve.errand !== e) return keep(e)
     if (branched) { why = branched; break }
     if (e.branchCount >= BRANCHES) { why = 'tunnel_end'; break } // enough for one visit: no need to walk on down
   }
@@ -363,16 +394,16 @@ async function runMine (e) {
     }
     if (e.stop) { why = e.stop; break }
     await waitOutFight()
-    if (steve.errand !== e) return
+    if (steve.errand !== e) return keep(e)
     if (steve.bot.health <= RETREAT_HP) { why = 'hurt'; break }
     if (steve.bot.inventory.emptySlotCount() <= UNLOAD_AT) {
       const emptied = await emptyPockets(e, feet)
-      if (steve.errand !== e) return
+      if (steve.errand !== e) return keep(e)
       if (emptied !== 'done') { why = emptied; break }
     }
     if (steve.bot.inventory.emptySlotCount() === 0) { why = 'full'; break }
     if (inTheDark() && !have('torch')) { why = 'dark'; break }
-    if (e.steps >= MAX_STEPS) { why = 'too_far'; break }
+    if (down && e.start.y - feet.y >= MAX_STEPS) { why = 'too_far'; break } // the whole staircase, not just this visit's
     const step = nextStep(feet, e.way, down)
     const danger = unsafe(step, ours)
     if (danger) { why = danger; console.log(`[body] mine: stopping at ${feet}: ${danger} ahead`); break }
@@ -400,11 +431,9 @@ async function runMine (e) {
     if (down) e.steps++
     else e.tunnel++
     e.bottom = feet
-    if (!down) {
-      const branched = await atCorridor(e, feet, ours)
-      if (steve.errand !== e) return
-      if (branched) { why = branched; break }
-    }
+    const branched = await atCorridor(e, feet, ours) // nothing on the stairs; on the corridor from its foot
+    if (steve.errand !== e) return keep(e)
+    if (branched) { why = branched; break }
   }
   console.log(`[body] mine: ${why} at ${feet} after ${e.steps} steps; back up`)
   if (DEAD_END.has(why)) { // no further that way
@@ -455,12 +484,12 @@ async function corridorTorch (e, feet) {
 // pockets into his mine room between them when they fill. -> why the errand ends, or null to go on.
 async function atCorridor (e, feet, ours) {
   if (feet.y !== e.y) return null
-  if (!e.corridor) e.corridor = feet // the foot of the stairs
   const t = along(e, feet)
   await corridorTorch(e, feet)
   for (const site of branchSites(t)) {
     const key = `${t}${site.side}`
     if (e.branches.has(key)) continue
+    if (e.y + site.level - 1 <= BEDROCK) continue // its floor would be bedrock (a redstone mine's lower level)
     if (got(e) >= e.want) return 'done'
     if (e.branchCount >= BRANCHES) return null
     let why = await digBranch(e, feet, site.side === 'L' ? LEFT[e.way] : RIGHT[e.way], site.level, ours)
@@ -500,7 +529,7 @@ async function digBranch (e, corner, way, level, ours) {
     if (dug !== 'done') { why = dug; break }
     if (!await withHands(() => stepTo(step.feet, Boolean(step.up))) && !await walkTo(step.feet, 15000)) { why = 'stuck'; break }
     const down = !step.up && step.feet.y < feet.y
-    await takeOreBeside(e, step, down, way, path)
+    await takeOreBeside(e, step, down, way, path, branchFloors(step.feet, way, i + 1, level))
     if (!await backTo(step.feet)) { why = 'stuck'; break }
     if (step.feet.y === feet.y) await takeFloorOre(e, feet)
     feet = step.feet
@@ -514,6 +543,17 @@ async function digBranch (e, corner, way, level, ours) {
   }
   if (!steve.bot.entity.position.floored().equals(corner) && !await walkTo(corner)) return 'lost_branch'
   return why
+}
+
+// The floors of a branch's next few steps after step `i` (where his feet will be after it).
+function branchFloors (feet, way, i, level) {
+  const floors = []
+  for (let k = i; k < Math.min(BRANCH, i + 4); k++) {
+    const step = branchStep(feet, way, k, level)
+    floors.push(step.floor)
+    feet = step.feet
+  }
+  return floors
 }
 
 // The side away from the torches (they go on the left going in): his mine room, and the entrance torch.
@@ -565,19 +605,22 @@ async function emptyPockets (e, feet) {
     if (!have('chest')) return 'no_chest'
     // Not across the way into a branch (his chests once blocked one): along the corridor, the room
     // goes 1 or 2 past a branch's place (branches are every 3), back along it if need be.
-    if (e.corridor && feet.y === e.y) {
+    if (feet.y === e.y) {
       const t = along(e, feet)
       const room = roomAlong(t)
       const at = e.path.findIndex((p) => p.y === e.y && along(e, p) === room)
       if (at >= 0 && at !== e.path.length - 1) {
         if (!await walkAlong(e, e.path.length - 1, at)) return 'stuck'
         const built = await buildRoom(e, e.path[at])
+        if (built) {
+          e.room = built
+          e.roomBuilt = true
+          if (e.bottom) remember(e)
+        }
+        const stored = built && steve.bot.entity.position.floored().equals(new Vec3(...built.stand)) ? await unload(e) : 0 // while he's there
         if (!await walkAlong(e, at, e.path.length - 1)) return 'stuck'
         if (!built) return 'no_room'
-        e.room = built
-        e.roomBuilt = true
-        if (e.bottom) remember(e)
-        return emptyPockets(e, feet)
+        return stored ? afterUnload(stored) : emptyPockets(e, feet)
       }
     }
     e.room = await buildRoom(e, feet)
@@ -592,8 +635,14 @@ async function emptyPockets (e, feet) {
   if (!await walkAlong(e, back, at)) return 'stuck'
   const stored = await unload(e)
   if (!await walkAlong(e, at, back)) return 'stuck'
-  if (!stored && steve.bot.inventory.emptySlotCount() <= UNLOAD_AT) return 'store_full'
-  return 'done'
+  return afterUnload(stored)
+}
+
+// Room enough to go on after unloading? Not if it hardly freed any: his pockets full of things he
+// doesn't store would send him back to his room every step.
+function afterUnload (stored) {
+  if (steve.bot.inventory.emptySlotCount() > UNLOAD_AT + 3) return 'done'
+  return stored ? 'full' : 'store_full'
 }
 
 // The pathfinder to a cell of his mine, once more after a fight (a zombie in the way once made it
@@ -786,7 +835,21 @@ async function digStep (e, step, holes) {
         e.blocked = block.name
         return 'blocked'
       }
-      if (!block.canHarvest(steve.bot.pathfinder.bestHarvestTool(block)?.type ?? null)) return 'need_tool'
+      if (!block.canHarvest(steve.bot.pathfinder.bestHarvestTool(block)?.type ?? null)) {
+        // Ore in his way that his pickaxe can't take (iron with a wooden one): dug through, as a player
+        // would, though it drops nothing. Stopping for a better pickaxe sent him back with the one he
+        // had (it's enough for coal) to the same ore, again and again.
+        if (/(diamond|emerald)_ore$/.test(block.name)) { // never broken with the wrong pickaxe: lost for good
+          e.blocked = block.name
+          console.log(`[body] mine: ${block.name} at ${cell} and no pickaxe to take it: left for a player`)
+          return 'treasure'
+        }
+        if (!/_ore$/.test(block.name) || !PICKAXES.some((n) => have(n))) {
+          e.blocked = block.name
+          return 'need_tool'
+        }
+        console.log(`[body] mine: digging through the ${block.name} at ${cell}: his pickaxe can't take it`)
+      }
       await withHands(async () => {
         await holdToolFor(block)
         await steve.bot.dig(block, true)
@@ -875,13 +938,18 @@ const own = (e, p) => e.dug.has(String(p)) || marks.dug.has(String(p))
 // Each ore beside his step, and the rest of its vein: the ore touching it, and so on, as far as he can
 // reach from where he stands (he left most of a coal vein in the wall, taking only the blocks that
 // touched his stairs). Never the floor of a step (his way in and out), nor ore beside water or lava.
-async function takeOreBeside (e, step, down, way = e.way, path = []) {
+async function takeOreBeside (e, step, down, way = e.way, path = [], ahead = null) {
   const floors = new Set([...e.path, ...path, step.feet].map((p) => String(p.offset(0, -1, 0))))
-  let ahead = step.feet // and the floors of the next few steps: fetching a drop once dug one out, and he fell in
-  for (let i = 0; i < 4; i++) {
-    const next = nextStep(ahead, way, way === e.way && ahead.y > e.y)
-    floors.add(String(next.floor))
-    ahead = next.feet
+  // And the floors of the next few steps (fetching a drop once dug one out, and he fell in): `ahead`
+  // in a branch (it climbs or drops), else down his stairs and along the corridor.
+  if (ahead) for (const f of ahead) floors.add(String(f))
+  else {
+    let feet = step.feet
+    for (let i = 0; i < 4; i++) {
+      const next = nextStep(feet, way, feet.y > e.y)
+      floors.add(String(next.floor))
+      feet = next.feet
+    }
   }
   let took = 0
   for (const block of oreBeside(step, way, undefined, down, (p) => own(e, p))) took += await takeVein(e, block, floors)
@@ -972,10 +1040,12 @@ async function takeFloorOre (e, feet) {
   const block = steve.bot.blockAt(at)
   if (!block || !/_ore$/.test(block.name)) return
   if (AROUND.some(([x, y, z]) => LIQUID.test(steve.bot.blockAt(at.offset(x, y, z))?.name ?? ''))) return
+  // Over a cave it stays: taken, the hole would open into it (seal only places against solid blocks).
+  const below = steve.bot.blockAt(at.offset(0, -1, 0))
+  if (!below || below.boundingBox !== 'block') return
   if (!await takeOre(e, block)) return
   await sleep(300)
-  const below = steve.bot.blockAt(at.offset(0, -1, 0))
-  if (below && below.boundingBox === 'block') await seal(e, { at, from: below.position, why: 'hole' })
+  if (!await seal(e, { at, from: below.position, why: 'hole' })) console.log(`[body] mine: couldn't fill the ore hole in his floor at ${at}`)
 }
 
 // The server undid his dig (spawn protection, or a plugin's claim): a moment later the block is
@@ -1059,15 +1129,23 @@ function report (e, reason, extra) {
 }
 
 // Saves this mine (see loadMines): a new one, or how far an old one goes now.
+// The errand ended under him (he died, or the body restarted): what this visit dug is kept all the same.
+function keep (e) {
+  if (e.steps || e.tunnel || e.branchCount || e.roomBuilt) remember(e)
+}
+
 function remember (e) {
   let mines = loadMines()
   const at = [e.start.x, e.start.y, e.start.z]
   mines = mines.filter((m) => String(m.start) !== String(at) || m.way !== e.way) // the same mine, dug again
-  mines.push({ start: at, way: e.way, y: e.y, bottom: e.bottom && [e.bottom.x, e.bottom.y, e.bottom.z], item: e.item, room: e.room ?? undefined, branches: [...e.branches], deadEnd: e.deadEnd ?? undefined, ended: e.ended, when: Date.now() })
+  // Not where this visit stopped if that's short of where it went before (he stops walking down once
+  // he's dug his branches, and the mine once came out shorter, then ended with branches still to dig).
+  const bottom = further(e.start, e.way, e.deepest, e.bottom)
+  mines.push({ start: at, way: e.way, y: e.y, bottom: bottom && [bottom.x, bottom.y, bottom.z], item: e.item, room: e.room ?? undefined, branches: [...e.branches], deadEnd: e.deadEnd ?? undefined, ended: e.ended, when: Date.now() })
   try {
     fs.mkdirSync(path.dirname(MINES_FILE), { recursive: true })
     fs.writeFileSync(MINES_FILE, JSON.stringify(mines, null, 1))
   } catch (err) { console.log('[body] could not save his mines:', err.message) }
 }
 
-module.exports = { roomAlong, branchSites, branchStep, clearWay, groundNear, mineFor, minePath, nextStep, openings, oreBeside, rightOf, roomCells, startMine, stepTo, unsafe }
+module.exports = { branchFloors, corridorStart, further, roomAlong, branchSites, branchStep, clearWay, groundNear, mineFor, minePath, nextStep, openings, oreBeside, rightOf, roomCells, startMine, stepTo, unsafe }

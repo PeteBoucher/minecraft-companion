@@ -182,6 +182,9 @@ class Queued:
     request: Request
 
 
+TIME_JUMP = 1000  # the time of day set back by more than this (ticks) is a new day: not '/time set day' at dawn
+
+
 class ErrandStore:
     """The storage chest, the errand queue and what Steve gathered each day, kept between restarts."""
 
@@ -260,7 +263,32 @@ class ErrandStore:
         self._db.execute("INSERT OR REPLACE INTO flags (name, value) VALUES ('paused', ?)", (int(value),))
         self._db.commit()
 
+    def flag(self, name: str) -> int | None:
+        row = self._db.execute("SELECT value FROM flags WHERE name = ?", (name,)).fetchone()
+        return row[0] if row else None
+
+    def set_flag(self, name: str, value: int) -> None:
+        self._db.execute("INSERT OR REPLACE INTO flags (name, value) VALUES (?, ?)", (name, int(value)))
+        self._db.commit()
+
     # ---- daily limits ----
+
+    def next_day(self, day: int, time_of_day: int | None) -> int:
+        """The day his limits count towards, from the game's day count and time of day. Only ever forward:
+        '/time set day' puts the game's day count back to 0 (and on day 0 again, only the time of day
+        jumps back), so the game's own count alone could stay on one day for good."""
+        n, seen, then = self.flag("day_n"), self.flag("day_seen"), self.flag("day_time")
+        if n is None or seen is None:
+            n = day  # the first time: the game's own day (the counts kept so far are under it)
+        elif day > seen:
+            n += day - seen
+        elif day < seen or (time_of_day is not None and then is not None and time_of_day < then - TIME_JUMP):
+            n += 1  # the time set back: morning again, a new day
+        self.set_flag("day_n", n)
+        self.set_flag("day_seen", day)
+        if time_of_day is not None:
+            self.set_flag("day_time", time_of_day)
+        return n
 
     def gathered(self, day: str, key: str) -> int:
         row = self._db.execute("SELECT count FROM gathered WHERE day = ? AND key = ?", (day, key)).fetchone()
@@ -347,16 +375,18 @@ class Errands:
         if self._fixed_today:
             return
         try:
-            day = (await self._body.request("world", timeout=2.0)).get("day")
+            world = await self._body.request("world", timeout=2.0)
         except Exception:  # the body isn't there: keep the last one
             return
+        day, now = world.get("day"), world.get("time")
         if isinstance(day, int):
-            self._day = f"minecraft-day-{day}"
+            self._day = f"minecraft-day-{self._store.next_day(day, now if isinstance(now, int) else None)}"
 
-    def left_today(self, what: Gatherable) -> int:
-        """How many more of this Steve may gather today, after what he's already out for or promised."""
+    def left_today(self, what: Gatherable, leaving: set[int] = frozenset()) -> int:
+        """How many more of this Steve may gather today, after what he's already out for or promised
+        (less the waiting errands in `leaving`: the ones a new request takes over)."""
         key = what.limit_key
-        waiting = [q.request for q in self._store.queue()]
+        waiting = [q.request for q in self._store.queue() if q.id not in leaving]
         if self.current:
             if self.current.what.limit_key == key:
                 promised = self.current.count
@@ -395,10 +425,11 @@ class Errands:
         stack = f"One stack ({MAX_COUNT}) per errand. " if asked > MAX_COUNT else ""
         # Free, he sets off now: the same player's waiting errand for it (a mine stopped for chests) is this
         # one again, so its promise doesn't count twice against the limit (playtest: redstone refused, none found)
+        # Only the same thing (a mine for a mine, the same item): "get me birch logs" isn't the oak waiting.
         going_now = not self.busy and not (self._store.queue() and self._clock() < self._body_busy_until)
         again = [q for q in self._store.queue() if going_now and q.request.player == player
-                 and (g := self._book.find(q.request.item)) and g.limit_key == what.limit_key]
-        left = self.left_today(what) + sum(q.request.count for q in again)
+                 and q.request.item == what.item and q.request.mine == mine]
+        left = self.left_today(what, leaving={q.id for q in again})
         if left <= 0:
             return _fail(f"Steve has gathered all the {what.name} he will today ({what.daily_limit} a day for everyone "
                          f"together, {what.rarity} as it is). He can do more once the sun comes up again in the game")
@@ -426,9 +457,12 @@ class Errands:
                                            f"{self._call(player)} is number {place} in his queue: he starts it by "
                                            f"himself after that, not now.{tool} {limit}".rstrip()}
         result = await self._set_off(request, what)
-        if result["ok"]:
+        if result["ok"] and again:
             for q in again:
                 self._store.dequeue(q.id)
+            # Asked for fewer than was waiting: the rest still waits (as much of it as today's limit allows).
+            if (rest := min(sum(q.request.count for q in again) - count, left - count)) > 0:
+                self._store.enqueue(replace(again[0].request, count=rest), first=True)
         if result["ok"] and limit:
             result["message"] += f". {limit}"
         return result
@@ -825,8 +859,13 @@ class Errands:
                     f"of the {e.count} {name}")
         else:
             block = str(event.get("block") or "something").replace("_", " ")
-            why = (f"a {block} was in the way (he only digs through natural stone and earth)" if reason == "blocked"
-                   else MINE_WHY.get(reason) or why or reason)
+            if reason == "blocked":
+                why = f"a {block} was in the way (he only digs through natural stone and earth)"
+            elif reason == "treasure":
+                why = (f"he uncovered {block} and his pickaxe can't take it (it would be lost), so he left it for a "
+                       "player to dig with an iron pickaxe or better: it's at the bottom of his mine")
+            else:
+                why = MINE_WHY.get(reason) or why or reason
             where = "in the tunnel" if depth is not None and int(depth) <= level else f"short of y {level}"
             said = f"{dug}, stopping {where} because {why}. He found {got} {name}"
         if extra:

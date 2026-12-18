@@ -25,11 +25,16 @@
 //                    {type: "errand_progress", item, got, want} and finally {type: "errand_done", reason, item, got, want}
 //                    (+ trees, planted, unplanted for trees)
 //                    (reason: done | none_left | need_tool (+block) | hurt | full | night | dark | died | stopped | error)
-//                  {id, cmd: "mine", item, items?, y, way?, count, protect} dig a staircase (1 wide, 3 high) down
-//                    from where he is, the way he faces (or `way`), to y, torches on the left, and back up; stops at
-//                    water, lava, a cave or anything built. -> {ok} or {ok: false, reason: busy | built | deep}; then
-//                    {type: "errand_done", mine: true, reason, item, got, want, depth, steps}
-//                    (reason: done | water | lava | cave | built | stuck | need_tool | hurt | full | night | dark | stopped)
+//                  {id, cmd: "mine", item, items?, y, way?, here?, count, protect} back to his own mine for that
+//                    level if one is near, else a new one: a staircase down from where he is (the way he faces, or
+//                    `way`) to y, a corridor along it with side tunnels on three levels, a chest room for the stone
+//                    he digs, torches on the left, and back up. Stops at water, lava, caves or anything built.
+//                    -> {ok, old?} or {ok: false, reason: busy | full | built | spawn | ground | deep}; then
+//                    {type: "errand_done", mine: true, reason, item, got, want, depth, steps, tunnel, walked, sealed,
+//                    found, block?, start, stored, room, out, branches, ended}
+//                    (reason: done | tunnel_end | dead_end | water | lava | cave | drop | built | blocked | spawn |
+//                    refused | treasure | stuck | blocked_mine | lost_branch | far | need_tool | hurt | full | no_chest |
+//                    no_room | store_full | dark | too_far | unloaded | stopped | error)
 //                  {id, cmd: "stop_work"} end the errand (so does any move command)
 //                  {id, cmd: "deposit", x, y, z, items: [names], limit?: {name: n}} walk to that chest and put those
 //                    items in (no more than n of a limited one); reason "far" if it's not near him
