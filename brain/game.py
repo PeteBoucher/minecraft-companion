@@ -101,6 +101,10 @@ ROOM_TO_STAND = ("if block ~ ~ ~ #minecraft:replaceable unless block ~ ~ ~ minec
                  "if block ~ ~1 ~ #minecraft:replaceable unless block ~ ~1 ~ minecraft:lava "
                  "unless block ~ ~-1 ~ #minecraft:replaceable")
 
+VILLAGE_REACH = 64  # blocks each way from a village's locate point to count villagers in
+VILLAGE_TRIES = 32  # looks, a quarter of a second apart, before giving up on its chunks loading
+VILLAGE_SETTLE = 6  # looks after the chunks have loaded, for the villagers to load too
+
 DIMENSION_NAMES = {"overworld": "the Overworld", "the_nether": "the Nether", "the_end": "the End"}
 
 
@@ -211,6 +215,12 @@ def parse_locate(output: str) -> Found | None:
     """'The nearest ... is at [x, y|~, z] (N blocks away)'. Empty output means nothing found."""
     m = re.search(r"is at \[(-?\d+), (?:-?\d+|~), (-?\d+)\] \((\d+) blocks away\)", output)
     return Found(int(m[1]), int(m[2]), int(m[3])) if m else None
+
+
+def parse_count(output: str) -> int:
+    """'Test passed. Count: 3' -> 3. 'Test failed' -> 0."""
+    m = re.search(r"count: (\d+)", output, re.IGNORECASE)
+    return int(m[1]) if m else 0
 
 
 def parse_health(output: str) -> float | None:
@@ -365,6 +375,46 @@ class Game:
     async def locate_structure(self, player: str, structure: str) -> Found | None:
         target, _ = STRUCTURES[structure]
         return parse_locate(await self._rcon.command(f"execute at {player} run locate structure {target}"))
+
+    async def locate_structure_from(self, x: int, z: int, structure: str) -> Found | None:
+        """The nearest one to a spot in the structure's own dimension, rather than to a player."""
+        target, dimension = STRUCTURES[structure]
+        return parse_locate(await self._rcon.command(
+            f"execute in minecraft:{dimension} positioned {int(x)} 64 {int(z)} run locate structure {target}"))
+
+    async def count_villagers(self, x: int, z: int, enough: int) -> int | None:
+        """How many villagers live around x z in the Overworld (it may stop counting at `enough`); None if
+        the chunks didn't load in time. Far-away chunks are force-loaded for a moment and released again."""
+        x1, z1, x2, z2 = x - VILLAGE_REACH, z - VILLAGE_REACH, x + VILLAGE_REACH, z + VILLAGE_REACH
+        count = (f"execute in minecraft:overworld if entity @e[type=minecraft:villager,x={x1},y=-64,z={z1},"
+                 f"dx={2 * VILLAGE_REACH},dy=384,dz={2 * VILLAGE_REACH}]")
+        area = f"{x1} {z1} {x2} {z2}"
+        forced = "execute in minecraft:overworld run forceload"
+        already = [(int(cx), int(cz)) for cx, cz in
+                   re.findall(r"\[(-?\d+), (-?\d+)\]", await self._rcon.command(f"{forced} query"))]
+        try:
+            await self._rcon.command(f"{forced} add {area}")
+            settled = 0
+            for _ in range(VILLAGE_TRIES):
+                villagers = parse_count(await self._rcon.command(count))
+                if villagers >= enough:
+                    return villagers
+                loaded = True
+                for cx, cz in ((x, z), (x1, z1), (x1, z2), (x2, z1), (x2, z2)):
+                    if "passed" not in await self._rcon.command(
+                            f"execute in minecraft:overworld if loaded {cx} 64 {cz}"):
+                        loaded = False
+                        break
+                settled = settled + 1 if loaded else 0
+                if settled > VILLAGE_SETTLE:  # mobs load a moment after their chunk
+                    return villagers
+                await asyncio.sleep(0.25)
+            return None
+        finally:
+            await self._rcon.command(f"{forced} remove {area}")
+            for cx, cz in already:  # keep any chunks someone had force-loaded there themselves
+                if x1 >> 4 <= cx <= x2 >> 4 and z1 >> 4 <= cz <= z2 >> 4:
+                    await self._rcon.command(f"{forced} add {cx * 16} {cz * 16}")
 
     async def locate_biome(self, player: str, biome: str) -> Found | None:
         return parse_locate(await self._rcon.command(f"execute at {player} run locate biome minecraft:{biome}"))

@@ -24,7 +24,8 @@ import yaml
 
 from .game import ID_RE, Game, compass
 from .quests import (ARRIVED, DEFAULT_DB, DISTANCE_BANDS, FISH_OBJECTIVE, MAX_TRAVEL, Challenge, Event, Progress,
-                     _place, _validate, challenge_from, closer_structure, kill_objective)
+                     _place, _validate, challenge_from, kill_objective)
+from .trips import Trips
 
 log = logging.getLogger(__name__)
 
@@ -275,12 +276,12 @@ class AdventureMaster:
     def __init__(self, book: AdventureBook, store: AdventureStore, game: Game,
                  call: Callable[[str], str] = lambda n: n, rng: random.Random | None = None,
                  compose: Callable[[dict[str, str]], Awaitable[dict | None]] | None = None,
-                 remix_chance: float = REMIX_CHANCE):
+                 remix_chance: float = REMIX_CHANCE, trips: Trips | None = None):
+        self._trips = trips or Trips(game)
         self._book, self._store, self._game, self._call = book, store, game, call
         self._rng = rng or random.Random()
         self._compose, self._remix_chance = compose, remix_chance
         self._ready: Adventure | None = None  # a made-up adventure waiting to be used
-        self._relocated: dict[tuple[int, int], float] = {}  # (adventure, step) -> last look for a closer structure
         self._seen: dict[tuple[int, int], int] = {}  # (adventure id, step) -> last progress seen by poll
 
     async def setup(self) -> None:
@@ -317,6 +318,11 @@ class AdventureMaster:
             return None
         adventure = Adventure.from_json(row["definition"])
         return adventure.steps[row["step"]].challenge if row["step"] < len(adventure.steps) else None
+
+    def destination(self, player: str, target: str) -> tuple[int, int] | None:
+        """Where the player's adventure is taking them, if this step is a trip to this kind of place."""
+        row = self._store.active_for(player)
+        return (row["tx"], row["tz"]) if row and row["target"] == target and row["tx"] is not None else None
 
     def _party(self, adventure_id: int) -> str:
         return " and ".join(self._call(m["player"]) for m in self._store.members(adventure_id))
@@ -527,12 +533,12 @@ class AdventureMaster:
             for target in targets:
                 if c.kind == "biome" and await self._game.in_biome(member, target):
                     continue
-                locate = self._game.locate_structure if c.kind == "structure" else self._game.locate_biome
-                found = await locate(member, target)
+                found = (await self._trips.find(member, target, pos) if c.kind == "structure"
+                         else await self._game.locate_biome(member, target))
                 if found and found.distance <= MAX_TRAVEL:
                     self._store.set_step(adventure_id, step, target, found.x, found.z)
                     where = f"{found.distance} blocks {compass(found.x - pos[0], found.z - pos[2])} of {self._call(member)}"
-                    return step, f"The nearest {_place(target)} is about {where}"
+                    return step, f"The {_place(target)} is about {where}"
             return None
         return None
 
@@ -559,14 +565,16 @@ class AdventureMaster:
             pos = await self._game.position(member)
             if pos is None:
                 continue
-            if c.kind == "structure" and (closer := await closer_structure(
-                    self._game, self._relocated, (row["id"], row["step"], member), member, str(row["target"]), pos, tx, tz)):
+            if c.kind == "structure" and (closer := await self._trips.closer(
+                    ("adventure", row["id"], row["step"], member), member, str(row["target"]), pos, tx, tz)):
                 tx, tz = closer
                 self._store.set_step(row["id"], row["step"], row["target"], tx, tz)
             dx, dz = tx - pos[0], tz - pos[2]
             distance = round((dx * dx + dz * dz) ** 0.5)
             arrived = (await self._game.in_biome(member, row["target"]) if c.kind == "biome" else distance <= ARRIVED)
             if arrived:
+                if c.kind == "structure":
+                    self._trips.arrived(row["target"], tx, tz)
                 return Progress(1, 1)
             if nearest is None or distance < nearest[0]:
                 nearest = (distance, member, dx, dz)

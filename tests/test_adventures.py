@@ -29,6 +29,7 @@ class FakeGame:
         self.pos = {SAM: (0.0, 64.0, 0.0), ALEX: (10.0, 64.0, 0.0)}
         self.dim = {SAM: "overworld", ALEX: "overworld"}
         self.structures = {"village": Found(300, 300, 424)}  # x, z, distance
+        self.villagers = 6
         self.given = []
 
     async def online(self):
@@ -54,6 +55,12 @@ class FakeGame:
 
     async def locate_structure(self, p, s):
         return self.structures.get(s)
+
+    async def locate_structure_from(self, x, z, s):
+        return None
+
+    async def count_villagers(self, x, z, enough):
+        return self.villagers
 
     async def locate_biome(self, p, b):
         return None
@@ -178,7 +185,7 @@ def test_invites():
 def test_travel_step_gives_a_direction_and_far_ones_are_skipped():
     master, _, game = make([TRIP])
     started = run(master.start(SAM))
-    assert "The nearest village is about 424 blocks south-east of Sam" in started["say"][1]
+    assert "The village is about 424 blocks south-east of Sam" in started["say"][1]
     game.pos[SAM] = (290.0, 64.0, 290.0)
     events = run(master.poll({SAM}))
     assert "Step 1 done: find a village" in events[0].say

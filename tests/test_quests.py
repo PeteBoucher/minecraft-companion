@@ -20,6 +20,8 @@ class FakeRcon:
 
     async def command(self, command):
         self.sent.append(command)
+        if "type=minecraft:villager" in command:
+            return "Test passed. Count: 6"
         return self.answers.get(command, "")
 
 

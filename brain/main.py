@@ -20,13 +20,14 @@ from .buddy import Buddy
 from .builds import BuildStore, Builds, answer, asked_way, bridge_shape, carry_on_answer
 from .errands import ErrandStore, Errands, GatherBook
 from .players import Roster
-from .quests import Event, QuestBook, QuestMaster, QuestStore
+from .quests import DEFAULT_DB, Event, QuestBook, QuestMaster, QuestStore
 from .rcon import Rcon
 from .rest import Rest
 from .reactions import Reaction, Reactions
 from .recipes import Recipes
 from .wiki import Wiki
 from .tools import Toolbox, tool_schemas
+from .trips import Trips
 
 log = logging.getLogger("brain")
 PLAYER_COOLDOWN_S = 3.0
@@ -76,9 +77,10 @@ async def run() -> None:
     knowledge = Knowledge.load()
     tools = tool_schemas(knowledge)
     quest_book = QuestBook.load()
-    quests = QuestMaster(quest_book, QuestStore(), game, call=roster.call)
+    trips = Trips(game, DEFAULT_DB)
+    quests = QuestMaster(quest_book, QuestStore(), game, call=roster.call, trips=trips)
     adventures = AdventureMaster(AdventureBook.load(quest_book.challenges), AdventureStore(), game, call=roster.call,
-                                 compose=llm.compose_adventure)
+                                 compose=llm.compose_adventure, trips=trips)
     gather_book = GatherBook.load()
     errands = Errands(gather_book, ErrandStore(), link, game, call=roster.call)
     builds = Builds(BuildStore(), link, game, call=roster.call, can_gather=lambda item: gather_book.find(item) is not None,

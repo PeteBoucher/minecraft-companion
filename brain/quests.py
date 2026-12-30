@@ -18,6 +18,7 @@ from pathlib import Path
 import yaml
 
 from .game import BIOMES, ID_RE, SLOT_RE, STRUCTURES, Game, compass
+from .trips import MAX_TRAVEL, Trips
 
 log = logging.getLogger(__name__)
 
@@ -25,12 +26,9 @@ DEFAULT_PATH = Path(__file__).parent / "knowledge" / "quests.yaml"
 DEFAULT_DB = Path(__file__).resolve().parent.parent / "data" / "quests.sqlite"
 KINDS = {"collect", "defeat", "fish", "biome", "structure"}
 SIZES = {"quick", "long"}
-MAX_TRAVEL = 2000  # don't send anyone to a structure or biome further than this
 ARRIVED = 40  # blocks from a structure's locate point that count as "there"
 FISH_OBJECTIVE = "q_fish"
 DISTANCE_BANDS = (1000, 500, 250, 100)  # Steve cheers each time a trip gets under one of these
-RELOCATE_S = 30  # on a structure trip, look this often for a closer one of the same kind (any village will do)
-CLOSER_BY = 32  # blocks: a structure has to be at least this much closer to switch to it
 
 
 @dataclass(frozen=True)
@@ -190,23 +188,6 @@ class QuestStore:
         return self._db.execute("SELECT COUNT(*) FROM quests WHERE status = 'done'").fetchone()[0]
 
 
-async def closer_structure(game: Game, last: dict, key, player: str, target: str,
-                           pos: tuple[float, float, float], tx: int, tz: int,
-                           clock: Callable[[], float] = time.monotonic) -> tuple[int, int] | None:
-    """A trip to "the nearest village" is done at any village: if one is now clearly closer to the
-    player than the one picked at the start, the trip goes there instead. Throttled per trip,
-    since `locate` runs on the server thread."""
-    now = clock()
-    if now - last.get(key, float("-inf")) < RELOCATE_S:
-        return None
-    last[key] = now
-    found = await game.locate_structure(player, target)
-    if found is None:
-        return None
-    current = ((tx - pos[0]) ** 2 + (tz - pos[2]) ** 2) ** 0.5
-    return (found.x, found.z) if found.distance + CLOSER_BY < current else None
-
-
 def _ok(message: str, say: str = "") -> dict:
     """say: an exact line the brain posts in chat after Steve's reply. The 8B model
     garbles details (drops counts, invents rewards), so players get them verbatim."""
@@ -240,11 +221,12 @@ class Progress:
 
 class QuestMaster:
     def __init__(self, book: QuestBook, store: QuestStore, game: Game,
-                 call: Callable[[str], str] = lambda n: n, rng: random.Random | None = None):
+                 call: Callable[[str], str] = lambda n: n, rng: random.Random | None = None,
+                 trips: Trips | None = None):
+        self._trips = trips or Trips(game)
         self._book, self._store, self._game, self._call = book, store, game, call
         self._rng = rng or random.Random()
         self._seen: dict[int, int] = {}  # quest id -> last progress (count, or distance band) seen by poll
-        self._relocated: dict[int, float] = {}  # quest id -> when we last looked for a closer structure
 
     def steve_mainhand(self) -> str | None:
         """The weapon Steve has earned (he keeps it when giving items back)."""
@@ -254,6 +236,11 @@ class QuestMaster:
     def challenge_of(self, player: str) -> Challenge | None:
         row = self._store.active(player)
         return self._book.challenges.get(row["key"]) if row else None
+
+    def destination(self, player: str, target: str) -> tuple[int, int] | None:
+        """Where the player's challenge is taking them, if it's a trip to this kind of place."""
+        row = self._store.active(player)
+        return (row["tx"], row["tz"]) if row and row["target"] == target and row["tx"] is not None else None
 
     async def setup(self) -> None:
         """Scoreboard objectives for defeat and fish challenges, and Steve's earned gear."""
@@ -388,7 +375,7 @@ class QuestMaster:
             return None
         if c.kind == "structure":
             candidates = [c.target]
-            locate = self._game.locate_structure
+            locate = lambda p, t: self._trips.find(p, t, pos)
         else:
             candidates = list(c.targets)
             self._rng.shuffle(candidates)
@@ -401,7 +388,7 @@ class QuestMaster:
                 self._store.start(player, c.key, target=target, tx=found.x, tz=found.z)
                 place = _place(target)
                 where = f"{found.distance} blocks {compass(found.x - pos[0], found.z - pos[2])} of {self._call(player)}"
-                return Progress(0, 1, f"The nearest {place} is about {where}")
+                return Progress(0, 1, f"The {place} is about {where}")
         return None
 
     async def _progress(self, player: str, row: sqlite3.Row, c: Challenge) -> Progress:
@@ -419,8 +406,8 @@ class QuestMaster:
         if pos is None:
             return Progress(0, 1)
         tx, tz = row["tx"], row["tz"]
-        if c.kind == "structure" and (closer := await closer_structure(
-                self._game, self._relocated, row["id"], player, str(row["target"]), pos, tx, tz)):
+        if c.kind == "structure" and (closer := await self._trips.closer(
+                ("quest", row["id"]), player, str(row["target"]), pos, tx, tz)):
             tx, tz = closer
             self._store.retarget(row["id"], tx, tz)
         dx, dz = tx - pos[0], tz - pos[2]
@@ -430,6 +417,8 @@ class QuestMaster:
             arrived = await self._game.in_biome(player, row["target"])
         else:
             arrived = distance <= ARRIVED
+            if arrived:
+                self._trips.arrived(row["target"], tx, tz)
         return Progress(1 if arrived else 0, 1, "" if arrived else f"The {place} is about {distance} blocks {compass(dx, dz)}",
                         None if arrived else distance)
 

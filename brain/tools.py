@@ -3,13 +3,14 @@
 
 import asyncio
 import logging
+import math
 import re
 import time
 from collections.abc import Callable
 from typing import Protocol
 
-from .game import (BIOMES, DIMENSION_NAMES, GEAR_ITEMS, GEAR_SUFFIXES, STRUCTURES, Game, compass, describe_sky,
-                   is_valuable)
+from .game import (BIOMES, DIMENSION_NAMES, GEAR_ITEMS, GEAR_SUFFIXES, STRUCTURES, Found, Game, compass,
+                   describe_sky, is_valuable)
 from .bag import Bag
 from .recipes import Recipes
 from .wiki import Wiki
@@ -688,7 +689,16 @@ class Toolbox:
         if structure not in STRUCTURES:
             return _fail(f"can't search for {structure!r}")
         return await self._locate(asker, structure.replace("_", " "), STRUCTURES[structure][1],
-                                  lambda p: self._game.locate_structure(p, structure))
+                                  lambda p: self._find_structure(p, structure))
+
+    async def _find_structure(self, player: str, structure: str) -> Found | None:
+        """On a trip to this kind of place, the one they're heading for: the nearest may be one the trip
+        passed over (an empty village), and two answers would send them the wrong way."""
+        for master in (self._adventures, self._quests):
+            if master is not None and (going := master.destination(player, structure)) is not None:
+                pos = await self._game.position(player)
+                return Found(*going, round(math.dist((pos[0], pos[2]), going))) if pos else None
+        return await self._game.locate_structure(player, structure)
 
     async def _tool_find_biome(self, args: dict, asker: str) -> dict:
         biome = str(args.get("biome", ""))
