@@ -12,6 +12,7 @@ The story and step details are posted word for word ("say"); Steve's model only 
 
 import json
 import logging
+import math
 import random
 import re
 import sqlite3
@@ -446,7 +447,11 @@ class AdventureMaster:
                 speaker = row["leader"] if row["leader"] in online else here[0]
                 if progress.complete:
                     events.append(await self._advance(row, adventure, speaker, online))
-                elif (cheer := self._cheer(row, c, progress)) is not None:
+                    continue
+                cheer = self._cheer(row, c, progress)
+                if progress.detour:
+                    events.append(Event(speaker, "detour", progress.extra, f"{progress.extra}."))
+                elif cheer is not None:
                     events.append(Event(speaker, "progress", cheer))
             except Exception:
                 log.exception("checking adventure %s failed", adventure_id)
@@ -569,28 +574,30 @@ class AdventureMaster:
         tx, tz = row["tx"], row["tz"]
         if tx is None:
             return Progress(0, 1, "Steve is still working out where to go")
-        nearest: tuple[int, str, float, float] | None = None
+        going: list[tuple[float, str, tuple[float, float, float]]] = []
         for member in here:
-            if await self._game.dimension(member) != "overworld":
-                continue
-            pos = await self._game.position(member)
-            if pos is None:
-                continue
-            if c.kind == "structure" and (closer := await self._trips.closer(
-                    ("adventure", row["id"], row["step"], member), member, str(row["target"]), pos, tx, tz)):
-                if self._store.retarget(row["id"], row["step"], *closer):
-                    tx, tz = closer
-            dx, dz = tx - pos[0], tz - pos[2]
-            distance = round((dx * dx + dz * dz) ** 0.5)
-            arrived = (await self._game.in_biome(member, row["target"]) if c.kind == "biome" else distance <= ARRIVED)
-            if arrived:
-                if c.kind == "structure":
-                    self._trips.arrived(row["target"], tx, tz)
-                return Progress(1, 1)
-            if nearest is None or distance < nearest[0]:
-                nearest = (distance, member, dx, dz)
-        if nearest is None:
+            if await self._game.dimension(member) == "overworld" and (pos := await self._game.position(member)):
+                going.append((math.dist((pos[0], pos[2]), (tx, tz)), member, pos))
+        if not going:
             return Progress(0, 1, "Someone needs to be in the Overworld for this one")
-        distance, member, dx, dz = nearest
-        return Progress(0, 1, f"The {_place(str(row['target']))} is about {distance} blocks {compass(dx, dz)} of "
-                              f"{self._call(member)}", distance)
+        going.sort()
+        detour = False
+        for n, (_, member, pos) in enumerate(going):
+            if c.kind == "biome":
+                if await self._game.in_biome(member, row["target"]):
+                    return Progress(1, 1)
+                continue
+            if closer := await self._trips.closer(("adventure", row["id"], row["step"], member), member,
+                                                  str(row["target"]), pos, tx, tz, leading=n == 0):
+                if self._store.retarget(row["id"], row["step"], *closer):
+                    (tx, tz), detour = closer, True
+            if math.dist((pos[0], pos[2]), (tx, tz)) <= ARRIVED:
+                self._trips.arrived(row["target"], tx, tz)
+                return Progress(1, 1)
+        _, member, pos = going[0]  # the closest of the party
+        dx, dz = tx - pos[0], tz - pos[2]
+        distance, place = round(math.hypot(dx, dz)), _place(str(row["target"]))
+        where = f"about {distance} blocks {compass(dx, dz)} of {self._call(member)}"
+        if detour:
+            return Progress(0, 1, f"There's a closer {place} now, so head there instead: it's {where}", distance, detour=True)
+        return Progress(0, 1, f"The {place} is {where}", distance)

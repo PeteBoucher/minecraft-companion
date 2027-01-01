@@ -300,7 +300,7 @@ def test_a_closer_village_of_the_same_kind_counts():
     run(master.start(SAM))  # picked the village 424 blocks south-east
     game.structures["village"] = Found(0, -50, 50)  # walking around, a closer one turns up to the north
     status = run(master.status(SAM))
-    assert "The village is about 50 blocks north of Sam" in status["message"]
+    assert "There's a closer village now, so head there instead: it's about 50 blocks north of Sam" in status["message"]
     game.pos[SAM] = (0.0, 64.0, -30.0)
     assert "Step 1 done" in run(master.poll({SAM}))[0].say
 
@@ -347,3 +347,27 @@ def test_checking_an_adventure_that_is_still_picking_its_village(caplog):
         assert (await starting)["ok"]
     run(scenario())
     assert caplog.records == []  # poll logs its errors rather than raising them
+
+
+def test_steve_says_when_the_trip_changes_village():
+    master, _, game = make([TRIP])
+    run(master.start(SAM))
+    game.structures["village"] = Found(0, -80, 80)
+    (event,) = run(master.poll({SAM}))
+    assert event.kind == "detour"
+    assert event.say == "There's a closer village now, so head there instead: it's about 80 blocks north of Sam."
+    assert run(master.poll({SAM})) == []  # said once, and not cheered as progress
+
+
+def test_a_friend_far_behind_doesnt_change_where_the_party_is_going():
+    master, _, game = make([TRIP])
+    run(master.start(SAM))
+    run(master.invite(SAM, ALEX))
+    game.pos = {SAM: (200.0, 64.0, 200.0), ALEX: (-900.0, 64.0, 0.0)}
+    nearest = {SAM: Found(300, 300, 141), ALEX: Found(-900, -100, 100)}
+
+    async def locate(player, structure):
+        return nearest[player]
+    game.locate_structure = locate
+    assert all(event.kind == "progress" for event in run(master.poll({SAM, ALEX})))
+    assert master.destination(SAM, "village") == (300, 300)

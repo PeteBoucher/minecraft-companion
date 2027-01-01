@@ -18,7 +18,7 @@ from pathlib import Path
 import yaml
 
 from .game import BIOMES, ID_RE, SLOT_RE, STRUCTURES, Game, compass
-from .trips import MAX_TRAVEL, Trips
+from .trips import ARRIVED, MAX_TRAVEL, Trips
 
 log = logging.getLogger(__name__)
 
@@ -26,7 +26,6 @@ DEFAULT_PATH = Path(__file__).parent / "knowledge" / "quests.yaml"
 DEFAULT_DB = Path(__file__).resolve().parent.parent / "data" / "quests.sqlite"
 KINDS = {"collect", "defeat", "fish", "biome", "structure"}
 SIZES = {"quick", "long"}
-ARRIVED = 40  # blocks from a structure's locate point that count as "there"
 FISH_OBJECTIVE = "q_fish"
 DISTANCE_BANDS = (1000, 500, 250, 100)  # Steve cheers each time a trip gets under one of these
 
@@ -34,7 +33,7 @@ DISTANCE_BANDS = (1000, 500, 250, 100)  # Steve cheers each time a trip gets und
 @dataclass(frozen=True)
 class Event:
     player: str
-    kind: str  # "done" or "progress" (the buddy adds "hint" and "returned")
+    kind: str  # "done", "progress" or "detour": a trip now goes somewhere closer (the buddy adds "hint" and "returned")
     message: str  # a note for Steve's reply
     say: str = ""  # an exact line to post after it
     plain: bool = False  # say only the exact line, without the model's reply
@@ -213,6 +212,7 @@ class Progress:
     goal: int
     extra: str = ""  # e.g. direction to the target
     distance: int | None = None  # blocks to go, for biome and structure challenges
+    detour: bool = False  # the trip has just switched to a closer place (`extra` says so)
 
     @property
     def complete(self) -> bool:
@@ -338,7 +338,11 @@ class QuestMaster:
                 if progress.complete:
                     message, say = await self._complete(player, row, challenge)
                     events.append(Event(player, "done", message, say))
-                elif (cheer := self._cheer(player, row["id"], challenge, progress)) is not None:
+                    continue
+                cheer = self._cheer(player, row["id"], challenge, progress)
+                if progress.detour:
+                    events.append(Event(player, "detour", progress.extra, f"{progress.extra}."))
+                elif cheer is not None:
                     events.append(Event(player, "progress", cheer))
             except Exception:
                 log.exception("checking %s's challenge failed", player)
@@ -405,10 +409,10 @@ class QuestMaster:
         pos = await self._game.position(player)
         if pos is None:
             return Progress(0, 1)
-        tx, tz = row["tx"], row["tz"]
+        tx, tz, detour = row["tx"], row["tz"], False
         if c.kind == "structure" and (closer := await self._trips.closer(
                 ("quest", row["id"]), player, str(row["target"]), pos, tx, tz)):
-            tx, tz = closer
+            (tx, tz), detour = closer, True
             self._store.retarget(row["id"], tx, tz)
         dx, dz = tx - pos[0], tz - pos[2]
         distance = round((dx * dx + dz * dz) ** 0.5)
@@ -419,8 +423,13 @@ class QuestMaster:
             arrived = distance <= ARRIVED
             if arrived:
                 self._trips.arrived(row["target"], tx, tz)
-        return Progress(1 if arrived else 0, 1, "" if arrived else f"The {place} is about {distance} blocks {compass(dx, dz)}",
-                        None if arrived else distance)
+        if arrived:
+            return Progress(1, 1)
+        where = f"about {distance} blocks {compass(dx, dz)}"
+        if detour:
+            return Progress(0, 1, f"There's a closer {place} now, so head there instead: it's {where} of "
+                                  f"{self._call(player)}", distance, detour=True)
+        return Progress(0, 1, f"The {place} is {where}", distance)
 
     def _describe(self, p: Progress) -> str:
         if p.goal == 1 and p.extra:

@@ -10,6 +10,7 @@ import json
 import logging
 import math
 import re
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
@@ -109,6 +110,9 @@ ROOM_TO_STAND = ("if block ~ ~ ~ #minecraft:replaceable unless block ~ ~ ~ minec
 VILLAGE_REACH = 64  # blocks each way from a village's locate point to count villagers in
 VILLAGE_TRIES = 32  # looks, a quarter of a second apart, before giving up on its chunks loading
 VILLAGE_SETTLE = 6  # looks after the chunks have loaded, for the villagers to load too
+SLOW_CHUNK_S = 0.03  # a chunk that takes longer than this to load is probably being generated...
+CATCH_UP = 2  # ...so leave the server this many times as long to catch up before the next one
+COUNT_EVERY = 9  # chunks loaded between counts, so a lively village needn't be loaded to its edges
 FORCELOAD = "execute in minecraft:overworld run forceload"
 BORROWED_FILE = Path(__file__).resolve().parent.parent / "data" / "borrowed_chunks.json"
 
@@ -394,7 +398,9 @@ class Game:
 
     async def count_villagers(self, x: int, z: int, enough: int) -> int | None:
         """How many villagers live around x z in the Overworld (it may stop counting at `enough`); None if
-        the chunks didn't load in time. Far-away chunks are force-loaded for a moment and released again."""
+        the chunks didn't load in time. Far-away chunks are force-loaded for a moment and released again:
+        one at a time from the middle out, since the server stops for each one it has to generate (a whole
+        village at once froze it for 4.5 seconds)."""
         async with self._counting:
             await self._release_borrowed()
             if self._borrowed:
@@ -412,20 +418,31 @@ class Game:
                 areas = [[cx * 16, cz * 16, cx * 16, cz * 16] for cx, cz in chunks if (cx, cz) not in already]
             if not self._remember_borrowed(areas):  # before loading them, in case we're stopped halfway
                 return None
+            missing = [c for c in chunks if c not in already]
+            missing.sort(key=lambda c: (c[0] - (x >> 4)) ** 2 + (c[1] - (z >> 4)) ** 2)
             try:
-                if areas:
-                    await self._rcon.command(f"{FORCELOAD} add {x1} {z1} {x2} {z2}")
+                for n, (cx, cz) in enumerate(missing, 1):
+                    started = time.monotonic()
+                    await self._rcon.command(f"{FORCELOAD} add {cx * 16} {cz * 16}")
+                    if (took := time.monotonic() - started) > SLOW_CHUNK_S:
+                        await asyncio.sleep(CATCH_UP * took)
+                    if n % COUNT_EVERY == 0 and (villagers := await self._villagers_in(x, z)) >= enough:
+                        return villagers
                 return await self._count_loaded(x, z, enough)
             finally:
                 await self._release_borrowed()
 
+    async def _villagers_in(self, x: int, z: int) -> int:
+        """Villagers around x z in the chunks that are loaded right now."""
+        return parse_count(await self._rcon.command(
+            f"execute in minecraft:overworld if entity @e[type=minecraft:villager,x={x - VILLAGE_REACH},y=-64,"
+            f"z={z - VILLAGE_REACH},dx={2 * VILLAGE_REACH},dy=384,dz={2 * VILLAGE_REACH}]"))
+
     async def _count_loaded(self, x: int, z: int, enough: int) -> int | None:
         x1, z1, x2, z2 = x - VILLAGE_REACH, z - VILLAGE_REACH, x + VILLAGE_REACH, z + VILLAGE_REACH
-        count = (f"execute in minecraft:overworld if entity @e[type=minecraft:villager,x={x1},y=-64,z={z1},"
-                 f"dx={2 * VILLAGE_REACH},dy=384,dz={2 * VILLAGE_REACH}]")
         settled = 0
         for _ in range(VILLAGE_TRIES):
-            villagers = parse_count(await self._rcon.command(count))
+            villagers = await self._villagers_in(x, z)
             if villagers >= enough:
                 return villagers
             loaded = True

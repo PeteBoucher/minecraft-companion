@@ -108,6 +108,27 @@ def test_a_nearest_just_out_of_reach_can_hide_a_closer_one():
     assert spot(find(Trips(world))) == (1334, -522)
 
 
+def test_a_trip_doesnt_swap_between_neighbouring_villages():
+    """Seen in a playtest: villages at -2560,400 and -2496,560 had Steve pointing south, then north."""
+    def closer(x, z, **kw):
+        world = World({(-2560, 400): 5, (-2496, 560): 7})
+        nearest = world._nearest(x, z)
+
+        async def locate(player, target):
+            return nearest
+        world.locate_structure = locate
+        return asyncio.run(Trips(world).closer("trip", SAM, "village", (x, 64.0, z), -2560, 400, **kw))
+    assert closer(-2450.0, 900.0) is None  # closer to the other one, but not worth a change of plan
+    assert closer(-2490.0, 570.0) == (-2496, 560)  # walked right into it: that counts
+
+
+def test_only_the_closest_of_a_party_changes_the_trip():
+    def closer(x):
+        world = World({(x, 0): 6})
+        return asyncio.run(Trips(world).closer("trip", SAM, "village", HERE, 1500, 0, leading=False))
+    assert closer(300) is None and closer(30) == (30, 0)
+
+
 def test_what_steve_keeps_quiet_about():
     trips = Trips(World({(300, 0): 0, (-900, 0): 2, (0, 1400): 8}))
     assert not trips.passed_over("village", 300, 0, [None])  # not counted yet: who knows
@@ -166,8 +187,27 @@ def test_counting_villagers_loads_the_village_and_lets_it_go(monkeypatch):
     for rcon, expected in ((Rcon(6), 6), (Rcon(2), 2), (Rcon(0), 0), (Rcon(0, loaded=False), None)):
         assert count(rcon, monkeypatch) == expected
         added = [c for c in rcon.sent if "forceload add" in c]
-        assert added == ["execute in minecraft:overworld run forceload add 936 -64 1064 64"]
-        assert rcon.sent[-1] == added[0].replace("add", "remove")
+        assert added[0] == "execute in minecraft:overworld run forceload add 992 0"  # the middle first
+        assert len(added) == (9 if expected == 6 else 81)  # no more than it needs to see enough villagers
+        assert rcon.sent[-1] == "execute in minecraft:overworld run forceload remove 936 -64 1064 64"
+
+
+def test_the_server_gets_time_to_catch_up_while_it_generates_a_village(monkeypatch):
+    now, slept = [0.0], []
+
+    class Slow(Rcon):
+        async def command(self, c):
+            if "forceload add" in c:
+                assert len(c.split("add ")[1].split()) == 2  # a single chunk, never a whole area
+                now[0] += 0.056  # the playtest: 81 chunks in 4.5 seconds
+            return await super().command(c)
+
+    async def sleep(seconds):
+        slept.append(seconds)
+    monkeypatch.setattr("brain.game.time.monotonic", lambda: now[0])
+    monkeypatch.setattr("brain.game.asyncio.sleep", sleep)
+    assert asyncio.run(Game(Slow(6), "Steve").count_villagers(1000, 0, enough=4)) == 6
+    assert len(slept) == 9 and min(slept) > 0.1
 
 
 class Server:
@@ -208,7 +248,7 @@ def test_chunks_someone_else_force_loaded_stay_loaded(quick):
     theirs = {(62, 0), (500, 500)}
     server = Server(theirs, villagers=6)
     assert asyncio.run(Game(server, "Steve").count_villagers(1000, 0, enough=4)) == 6
-    assert server.forced == theirs and server.most == 1 + 81
+    assert server.forced == theirs and server.most == 2 + 9
 
 
 def test_two_counts_at_once_leave_nothing_loaded(quick):
@@ -232,9 +272,9 @@ def test_chunks_left_by_a_lost_connection_are_released_later(quick, tmp_path):
         server.command = command
         with pytest.raises(ConnectionError):
             await game.count_villagers(1000, 0, enough=4)
-        assert len(server.forced) == 81
+        assert len(server.forced) == 1 + 9
         await game.release_leftovers()  # still gone: kept on record
-        assert len(server.forced) == 81
+        assert len(server.forced) == 1 + 9
         server.fail_on, server.command = None, original
         await game.release_leftovers()
     server = Server({(62, 0)})

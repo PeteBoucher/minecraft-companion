@@ -208,4 +208,7 @@ def test_structure_challenge_switches_to_a_closer_one():
     })
     run(master.start(SAM, "long"))
     rcon.answers[locate] = "The nearest #minecraft:village (minecraft:village_taiga) is at [0, ~, 100] (100 blocks away)"
-    assert "100 blocks south" in run(master.check(SAM))["message"]
+    (event,) = run(master.poll({SAM}))
+    assert event.kind == "detour"
+    assert event.say == "There's a closer village now, so head there instead: it's about 100 blocks south of Sam."
+    assert "The village is about 100 blocks south" in run(master.check(SAM))["message"]  # only news once

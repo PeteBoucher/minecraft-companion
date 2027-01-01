@@ -50,6 +50,8 @@ CHALLENGE_HOW = {
 ADVENTURE_HOW = ("The exact adventure details are posted right after your reply, so react in one short, excited sentence "
                  "without repeating them.")
 PROGRESS_HOW = "Cheer them on in one short sentence, saying the numbers or distance exactly."
+DETOUR_HOW = ("The exact new direction and distance are posted right after your reply, so just say in one short, excited "
+              "sentence that you found a closer one, without numbers or directions.")
 DONE_HOW = ("The exact quest and reward are posted right after your reply, so just celebrate in one short sentence; "
             "if you got new gear, show it off.")
 ERRAND_HOW = ("Say only what the errand note says, in one or two short sentences. Don't make up where he's going, "
@@ -237,6 +239,7 @@ async def run() -> None:
         happened, how, fallback = {
             "done": (f"{who} just finished their challenge", DONE_HOW, f"Woohoo, {who} did it!"),
             "progress": (f"{who} made progress on their challenge", PROGRESS_HOW, f"Keep going, {who}!"),
+            "detour": (f"Steve found somewhere closer for {who}'s trip", DETOUR_HOW, f"Change of plan, {who}!"),
             "hint": (f"Steve spotted something for {who}'s challenge", "", ""),
             "returned": (f"Steve gave {who} something he picked up (something they dropped, or loot a mob dropped)",
                          "Tell them in one short sentence what you gave them; don't say whose it was.",

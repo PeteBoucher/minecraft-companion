@@ -7,6 +7,7 @@ to a village whose villagers had all been lost to zombies on an earlier adventur
 
 import asyncio
 import logging
+import math
 import sqlite3
 import time
 from collections.abc import Callable, Iterable
@@ -20,6 +21,8 @@ MAX_TRAVEL = 2000  # don't send anyone to a structure or biome further than this
 HOPELESS = 2 * MAX_TRAVEL  # locate's "nearest" can be this far off the real nearest; beyond it, give up
 RELOCATE_S = 30  # on a structure trip, look this often for a closer one of the same kind
 CLOSER_BY = 32  # blocks: a structure has to be at least this much closer to switch to it
+ARRIVED = 40  # blocks from a structure's locate point that count as "there"
+NEIGHBOURS = 400  # blocks: two places this close together aren't worth changing direction for
 MIN_VILLAGERS = 4  # fewer than this and a village feels empty
 MAX_CHECKS = 3  # villages to count villagers in per search (new ones, then visited ones): each loads its chunks
 LOCATE_GAP_S = 0.1  # between the searches around the player, so the server gets to run a tick or two
@@ -80,15 +83,19 @@ class Trips:
         return None
 
     async def closer(self, key, player: str, target: str, pos: tuple[float, float, float],
-                     tx: int, tz: int) -> tuple[int, int] | None:
+                     tx: int, tz: int, leading: bool = True) -> tuple[int, int] | None:
         """If another good, new structure is now clearly closer than the one the trip is going to, go
-        there instead. Throttled per trip, since `locate` runs on the server thread."""
+        there instead. One right next to it, or found by someone who isn't `leading` (the closest of the
+        party), only counts once they're there: otherwise the trip keeps swapping between the two.
+        Throttled per trip, since `locate` runs on the server thread."""
         now = self._clock()
         if now - self._looked.get(key, float("-inf")) < RELOCATE_S:
             return None
         self._looked[key] = now
         found = await self._game.locate_structure(player, target)
         if found is None or found.distance + CLOSER_BY >= _distance(pos, tx, tz):
+            return None
+        if found.distance > ARRIVED and (not leading or math.dist((found.x, found.z), (tx, tz)) < NEIGHBOURS):
             return None
         if self.visited(target, found.x, found.z) or not await self._good(target, found, [1]):
             return None
