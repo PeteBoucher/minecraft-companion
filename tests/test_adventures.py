@@ -303,3 +303,26 @@ def test_a_closer_village_of_the_same_kind_counts():
     assert "The village is about 50 blocks north of Sam" in status["message"]
     game.pos[SAM] = (0.0, 64.0, -30.0)
     assert "Step 1 done" in run(master.poll({SAM}))[0].say
+
+
+def test_asking_the_way_while_the_party_arrives_doesnt_undo_the_step():
+    master, store, game = make([TRIP])
+    run(master.start(SAM))
+
+    async def scenario():
+        counting, go_on = asyncio.Event(), asyncio.Event()
+
+        async def slow_count(x, z, enough):
+            counting.set()
+            await go_on.wait()
+            return 6
+        game.count_villagers = slow_count
+        game.structures["village"] = Found(0, -50, 50)
+        asked = asyncio.create_task(master.status(SAM))  # waits while it counts a closer village
+        await counting.wait()
+        game.pos[SAM] = (300.0, 64.0, 300.0)  # meanwhile they reach the one they were sent to
+        assert "Step 1 done" in (await master.poll({SAM}))[0].say
+        go_on.set()
+        await asked
+    run(scenario())
+    assert store.active_for(SAM)["step"] == 1 and master.step_of(SAM) == LOGS

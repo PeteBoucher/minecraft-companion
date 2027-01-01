@@ -10,7 +10,7 @@ from pathlib import Path
 
 from .chat import History, clean_reply, drop_made_up_coords, gesture_in, is_addressed, pointing_at, split_reply
 from .config import Config
-from .game import Game, sleep_percentage
+from .game import BORROWED_FILE, Game, sleep_percentage
 from .bag import Bag
 from .knowledge import Knowledge
 from .link import BodyLink
@@ -73,7 +73,8 @@ async def run() -> None:
     link = BodyLink(config.body_host, config.body_port)
     roster = Roster.load()
     llm = Llm(config, known_players=roster.describe())
-    game = Game(Rcon(config.rcon_host, config.rcon_port, config.rcon_password), config.bot_name)
+    game = Game(Rcon(config.rcon_host, config.rcon_port, config.rcon_password), config.bot_name,
+                borrowed_file=BORROWED_FILE)
     knowledge = Knowledge.load()
     tools = tool_schemas(knowledge)
     quest_book = QuestBook.load()
@@ -99,7 +100,11 @@ async def run() -> None:
     last_answered: dict[str, float] = {}
     last_spoke = [float("-inf")]
     rest = Rest(game, link, busy=lambda: errands.busy or builds.busy, release=lambda: sync_players())
-    reactions = Reactions(game, call=roster.call, last_spoke=lambda: last_spoke[0])
+
+    def passed_over(players: list[str], structure: str, x: int, z: int) -> bool:
+        return trips.passed_over(structure, x, z, [master.destination(p, structure)
+                                                   for p in players for master in (quests, adventures)])
+    reactions = Reactions(game, call=roster.call, last_spoke=lambda: last_spoke[0], passed_over=passed_over)
 
     def gesture(kind: str, **params) -> None:
         """Body language, fire and forget: it must never hold up what Steve says."""
@@ -318,6 +323,7 @@ async def run() -> None:
     async def watch_quests() -> None:
         while True:
             await asyncio.sleep(QUEST_POLL_S)
+            await game.release_leftovers()
             try:
                 for event in await buddy.tick(set(humans)):
                     log.info("challenge %s: %s", event.kind, event.message)

@@ -1,4 +1,7 @@
 import asyncio
+import re
+
+import pytest
 
 from brain.game import Found, Game
 from brain.trips import MAX_CHECKS, Trips
@@ -7,11 +10,16 @@ HERE = (0.0, 64.0, 0.0)
 SAM = "Sam"
 
 
+@pytest.fixture(autouse=True)
+def no_gaps(monkeypatch):
+    monkeypatch.setattr("brain.trips.LOCATE_GAP_S", 0, raising=False)
+
+
 class World:
     """Structures at fixed spots; locate gives the nearest one to where it's asked from."""
 
     def __init__(self, villages):  # {(x, z): villagers}
-        self.villages, self.counted = villages, []
+        self.villages, self.counted, self.searches = villages, [], 0
 
     def _nearest(self, x, z):
         if not self.villages:
@@ -23,6 +31,7 @@ class World:
         return self._nearest(HERE[0], HERE[2])
 
     async def locate_structure_from(self, x, z, target):
+        self.searches += 1
         return self._nearest(x, z)
 
     async def count_villagers(self, x, z, enough):
@@ -67,6 +76,36 @@ def test_no_good_village_in_reach():
 def test_only_a_few_villages_are_loaded_per_search():
     world = World({(x, z): 0 for x in (-1200, -600, 600, 1200) for z in (-1000, 0, 1000)})
     assert find(Trips(world)) is None and len(world.counted) == MAX_CHECKS
+
+
+def test_empty_new_villages_dont_use_up_the_checks_for_a_known_good_one():
+    world = World({(300, 0): 0, (-600, 0): 0, (0, 700): 0, (0, -900): 6})
+    trips = Trips(world)
+    trips.arrived("village", 0, -900)
+    assert spot(find(trips)) == (0, -900)
+
+
+def test_a_village_that_was_slow_to_load_is_counted_again_next_time():
+    world = World({(300, 0): None})
+    trips = Trips(world)
+    assert find(trips) is None
+    world.villages[(300, 0)] = 6
+    assert spot(find(trips)) == (300, 0)
+
+
+def test_no_searching_around_when_the_nearest_is_out_of_reach():
+    for world in (World({}), World({(5000, 0): 9})):
+        assert find(Trips(world)) is None and world.searches == 0
+
+
+def test_what_steve_keeps_quiet_about():
+    trips = Trips(World({(300, 0): 0, (-900, 0): 2, (0, 1400): 8}))
+    assert not trips.passed_over("village", 300, 0, [None])  # not counted yet: who knows
+    find(trips)
+    assert trips.passed_over("village", 300, 0, [None])  # empty
+    assert not trips.passed_over("village", -900, 0, [None])  # small, but people live there
+    assert trips.passed_over("village", -900, 0, [None, (0, 1400)])  # a trip is going to another one
+    assert not trips.passed_over("village", 0, 1400, [None, (0, 1400)])
 
 
 def test_other_structures_go_somewhere_new_without_counting_villagers():
@@ -121,10 +160,114 @@ def test_counting_villagers_loads_the_village_and_lets_it_go(monkeypatch):
         assert rcon.sent[-1] == added[0].replace("add", "remove")
 
 
-def test_chunks_someone_else_force_loaded_stay_loaded(monkeypatch):
-    rcon = Rcon(6, forced="2 force loaded chunks were found in minecraft:overworld at: [62, 0], [500, 500]")
-    count(rcon, monkeypatch)
-    assert rcon.sent[-1] == "execute in minecraft:overworld run forceload add 992 0"
+class Server:
+    """Keeps track of which chunks are force-loaded, like the real one."""
+
+    def __init__(self, forced=(), villagers=0):
+        self.forced, self.villagers, self.most, self.fail_on = set(forced), villagers, 0, None
+
+    async def command(self, c):
+        await asyncio.sleep(0)  # let other tasks in, as the real connection does
+        if self.fail_on and self.fail_on in c:
+            raise ConnectionError("server gone")
+        if c.endswith("forceload query"):
+            if not self.forced:
+                return "No force loaded chunks were found in minecraft:overworld"
+            return (f"{len(self.forced)} force loaded chunks were found in minecraft:overworld at: "
+                    + ", ".join(f"[{x}, {z}]" for x, z in sorted(self.forced)))
+        if m := re.search(r"forceload (add|remove) (-?\d+) (-?\d+)(?: (-?\d+) (-?\d+))?$", c):
+            x1, z1 = int(m[2]), int(m[3])
+            x2, z2 = int(m[4] or x1), int(m[5] or z1)
+            area = {(x, z) for x in range(x1 >> 4, (x2 >> 4) + 1) for z in range(z1 >> 4, (z2 >> 4) + 1)}
+            self.forced = self.forced | area if m[1] == "add" else self.forced - area
+            self.most = max(self.most, len(self.forced))
+            return ""
+        if "type=minecraft:villager" in c:
+            return f"Test passed. Count: {self.villagers}" if self.villagers else "Test failed"
+        return "Test passed" if "if loaded" in c else ""
+
+
+@pytest.fixture
+def quick(monkeypatch):
+    monkeypatch.setattr("brain.game.VILLAGE_TRIES", 8)
+    real = asyncio.sleep
+    monkeypatch.setattr("brain.game.asyncio.sleep", lambda _: real(0))
+
+
+def test_chunks_someone_else_force_loaded_stay_loaded(quick):
+    theirs = {(62, 0), (500, 500)}
+    server = Server(theirs, villagers=6)
+    assert asyncio.run(Game(server, "Steve").count_villagers(1000, 0, enough=4)) == 6
+    assert server.forced == theirs and server.most == 1 + 81
+
+
+def test_two_counts_at_once_leave_nothing_loaded(quick):
+    async def both():
+        game = Game(server, "Steve")
+        return await asyncio.gather(game.count_villagers(1000, 0, enough=4), game.count_villagers(1040, 0, enough=4))
+    server = Server()
+    assert asyncio.run(both()) == [0, 0]
+    assert server.forced == set() and server.most == 81
+
+
+def test_chunks_left_by_a_lost_connection_are_released_later(quick, tmp_path):
+    async def scenario():
+        game = Game(server, "Steve", borrowed_file=tmp_path / "borrowed.json")
+        original = server.command
+
+        async def command(c):
+            if "type=minecraft:villager" in c:
+                server.fail_on = " "  # goes away mid-count, and stays away: every command has a space
+            return await original(c)
+        server.command = command
+        with pytest.raises(ConnectionError):
+            await game.count_villagers(1000, 0, enough=4)
+        assert len(server.forced) == 81
+        await game.release_leftovers()  # still gone: kept on record
+        assert len(server.forced) == 81
+        server.fail_on, server.command = None, original
+        await game.release_leftovers()
+    server = Server({(62, 0)})
+    asyncio.run(scenario())
+    assert server.forced == {(62, 0)}
+
+
+def test_chunks_left_by_a_killed_brain_are_released_by_the_next_one(quick, tmp_path):
+    record = tmp_path / "data" / "borrowed.json"
+
+    class Killed(BaseException):
+        pass
+
+    async def killed_mid_count():
+        game = Game(server, "Steve", borrowed_file=record)
+
+        async def die(*_):
+            raise Killed
+        async def nothing():
+            pass
+        releases = iter((nothing, die))  # a killed process never gets to release anything
+        game._count_loaded, game._release_borrowed = die, lambda: next(releases)()
+        with pytest.raises(Killed):
+            await game.count_villagers(1000, 0, enough=4)
+
+    async def restarted():
+        game = Game(server, "Steve", borrowed_file=record)
+        await game.release_leftovers()
+        assert server.forced == {(62, 0)}
+        assert await game.count_villagers(1000, 0, enough=4) == 0
+
+    server = Server({(62, 0)})
+    asyncio.run(killed_mid_count())
+    assert len(server.forced) == 81
+    asyncio.run(restarted())
+    assert server.forced == {(62, 0)}
+
+
+def test_nothing_is_loaded_when_the_record_cannot_be_kept(quick, tmp_path):
+    (tmp_path / "file").write_text("in the way")
+    server = Server()
+    game = Game(server, "Steve", borrowed_file=tmp_path / "file" / "borrowed.json")
+    assert asyncio.run(game.count_villagers(1000, 0, enough=4)) is None and server.most == 0
 
 
 def test_which_way_mid_trip_answers_with_the_trips_own_village():

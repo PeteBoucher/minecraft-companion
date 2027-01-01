@@ -22,6 +22,8 @@ class FakeRcon:
         self.sent.append(command)
         if "type=minecraft:villager" in command:
             return "Test passed. Count: 6"
+        if command.endswith("forceload query"):
+            return "No force loaded chunks were found in minecraft:overworld"
         return self.answers.get(command, "")
 
 

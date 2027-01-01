@@ -228,6 +228,13 @@ class AdventureStore:
                          (step, target, tx, tz, adventure_id))
         self._db.commit()
 
+    def retarget(self, adventure_id: int, step: int, tx: int, tz: int) -> bool:
+        """Send a trip somewhere else, unless the party has moved on from that step in the meantime."""
+        cur = self._db.execute("UPDATE adventures SET tx = ?, tz = ? WHERE id = ? AND step = ? AND status = 'active'",
+                               (tx, tz, adventure_id, step))
+        self._db.commit()
+        return cur.rowcount > 0
+
     def set_baseline(self, adventure_id: int, player: str, baseline: int) -> None:
         self._db.execute("UPDATE party SET baseline = ? WHERE adventure = ? AND player = ?",
                          (baseline, adventure_id, player))
@@ -567,8 +574,8 @@ class AdventureMaster:
                 continue
             if c.kind == "structure" and (closer := await self._trips.closer(
                     ("adventure", row["id"], row["step"], member), member, str(row["target"]), pos, tx, tz)):
-                tx, tz = closer
-                self._store.set_step(row["id"], row["step"], row["target"], tx, tz)
+                if self._store.retarget(row["id"], row["step"], *closer):
+                    tx, tz = closer
             dx, dz = tx - pos[0], tz - pos[2]
             distance = round((dx * dx + dz * dz) ** 0.5)
             arrived = (await self._game.in_biome(member, row["target"]) if c.kind == "biome" else distance <= ARRIVED)
