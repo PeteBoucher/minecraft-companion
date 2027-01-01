@@ -6,10 +6,16 @@ nothing the model writes is ever pasted into a command as-is.
 """
 
 import asyncio
+import json
+import logging
 import math
 import re
+import time
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Protocol
+
+log = logging.getLogger(__name__)
 
 ID_RE = re.compile(r"^[a-z0-9_]{1,64}$")  # item, mob and objective ids from our own YAML
 SLOT_RE = re.compile(r"^(armor\.(head|chest|legs|feet)|weapon\.(mainhand|offhand))$")
@@ -100,6 +106,15 @@ NEXT_TO = ("^ ^ ^-2", "^2 ^ ^", "^-2 ^ ^", "^ ^ ^-3", "^ ^ ^2")
 ROOM_TO_STAND = ("if block ~ ~ ~ #minecraft:replaceable unless block ~ ~ ~ minecraft:lava unless block ~ ~ ~ #minecraft:fire "
                  "if block ~ ~1 ~ #minecraft:replaceable unless block ~ ~1 ~ minecraft:lava "
                  "unless block ~ ~-1 ~ #minecraft:replaceable")
+
+VILLAGE_REACH = 64  # blocks each way from a village's locate point to count villagers in
+VILLAGE_TRIES = 32  # looks, a quarter of a second apart, before giving up on its chunks loading
+VILLAGE_SETTLE = 6  # looks after the chunks have loaded, for the villagers to load too
+SLOW_CHUNK_S = 0.03  # a chunk that takes longer than this to load is probably being generated...
+CATCH_UP = 2  # ...so leave the server this many times as long to catch up before the next one
+COUNT_EVERY = 9  # chunks loaded between counts, so a lively village needn't be loaded to its edges
+FORCELOAD = "execute in minecraft:overworld run forceload"
+BORROWED_FILE = Path(__file__).resolve().parent.parent / "data" / "borrowed_chunks.json"
 
 DIMENSION_NAMES = {"overworld": "the Overworld", "the_nether": "the Nether", "the_end": "the End"}
 
@@ -213,6 +228,12 @@ def parse_locate(output: str) -> Found | None:
     return Found(int(m[1]), int(m[2]), int(m[3])) if m else None
 
 
+def parse_count(output: str) -> int:
+    """'Test passed. Count: 3' -> 3. 'Test failed' -> 0."""
+    m = re.search(r"count: (\d+)", output, re.IGNORECASE)
+    return int(m[1]) if m else 0
+
+
 def parse_health(output: str) -> float | None:
     """'Sam has the following entity data: 20.0f' -> 20.0"""
     m = re.search(r"data: (-?[\d.]+)f", output)
@@ -314,9 +335,12 @@ def describe_sky(time_of_day: int, raining: bool, thunder: bool, biome: str | No
 # ---- queries ----
 
 class Game:
-    def __init__(self, rcon: CommandRunner, bot_name: str):
+    def __init__(self, rcon: CommandRunner, bot_name: str, borrowed_file: Path | None = None):
         self._rcon = rcon
         self._bot = bot_name
+        self._counting = asyncio.Lock()  # one village at a time, so no count mistakes another's chunks for a player's
+        self._borrowed_file = borrowed_file
+        self._borrowed = self._load_borrowed()  # areas we force-loaded and haven't released yet: [x1, z1, x2, z2]
 
     async def spectating(self, player: str) -> bool:
         """Spectators don't count for sleeping (the server skips them), so the brain mustn't either."""
@@ -365,6 +389,116 @@ class Game:
     async def locate_structure(self, player: str, structure: str) -> Found | None:
         target, _ = STRUCTURES[structure]
         return parse_locate(await self._rcon.command(f"execute at {player} run locate structure {target}"))
+
+    async def locate_structure_from(self, x: int, z: int, structure: str) -> Found | None:
+        """The nearest one to a spot in the structure's own dimension, rather than to a player."""
+        target, dimension = STRUCTURES[structure]
+        return parse_locate(await self._rcon.command(
+            f"execute in minecraft:{dimension} positioned {int(x)} 64 {int(z)} run locate structure {target}"))
+
+    async def count_villagers(self, x: int, z: int, enough: int) -> int | None:
+        """How many villagers live around x z in the Overworld (it may stop counting at `enough`); None if
+        the chunks didn't load in time. Far-away chunks are force-loaded for a moment and released again:
+        one at a time from the middle out, since the server stops for each one it has to generate (a whole
+        village at once froze it for 4.5 seconds)."""
+        async with self._counting:
+            await self._release_borrowed()
+            if self._borrowed:
+                return None  # the last count's chunks are still loaded: don't add more
+            x1, z1, x2, z2 = x - VILLAGE_REACH, z - VILLAGE_REACH, x + VILLAGE_REACH, z + VILLAGE_REACH
+            reply = await self._rcon.command(f"{FORCELOAD} query")
+            if "force loaded chunk" not in reply:
+                log.warning("can't tell which chunks are force-loaded: %r", reply)
+                return None
+            already = {(int(cx), int(cz)) for cx, cz in re.findall(r"\[(-?\d+), (-?\d+)\]", reply)}
+            chunks = [(cx, cz) for cx in range(x1 >> 4, (x2 >> 4) + 1) for cz in range(z1 >> 4, (z2 >> 4) + 1)]
+            if already.isdisjoint(chunks):
+                areas = [[x1, z1, x2, z2]]
+            else:  # someone keeps some of these loaded themselves: those aren't ours to release
+                areas = [[cx * 16, cz * 16, cx * 16, cz * 16] for cx, cz in chunks if (cx, cz) not in already]
+            if not self._remember_borrowed(areas):  # before loading them, in case we're stopped halfway
+                return None
+            missing = [c for c in chunks if c not in already]
+            missing.sort(key=lambda c: (c[0] - (x >> 4)) ** 2 + (c[1] - (z >> 4)) ** 2)
+            try:
+                for n, (cx, cz) in enumerate(missing, 1):
+                    started = time.monotonic()
+                    await self._rcon.command(f"{FORCELOAD} add {cx * 16} {cz * 16}")
+                    if (took := time.monotonic() - started) > SLOW_CHUNK_S:
+                        await asyncio.sleep(CATCH_UP * took)
+                    if n % COUNT_EVERY == 0 and (villagers := await self._villagers_in(x, z)) >= enough:
+                        return villagers
+                return await self._count_loaded(x, z, enough)
+            finally:
+                await self._release_borrowed()
+
+    async def _villagers_in(self, x: int, z: int) -> int:
+        """Villagers around x z in the chunks that are loaded right now."""
+        return parse_count(await self._rcon.command(
+            f"execute in minecraft:overworld if entity @e[type=minecraft:villager,x={x - VILLAGE_REACH},y=-64,"
+            f"z={z - VILLAGE_REACH},dx={2 * VILLAGE_REACH},dy=384,dz={2 * VILLAGE_REACH}]"))
+
+    async def _count_loaded(self, x: int, z: int, enough: int) -> int | None:
+        x1, z1, x2, z2 = x - VILLAGE_REACH, z - VILLAGE_REACH, x + VILLAGE_REACH, z + VILLAGE_REACH
+        settled = 0
+        for _ in range(VILLAGE_TRIES):
+            villagers = await self._villagers_in(x, z)
+            if villagers >= enough:
+                return villagers
+            loaded = True
+            for cx, cz in ((x, z), (x1, z1), (x1, z2), (x2, z1), (x2, z2)):
+                if "passed" not in await self._rcon.command(
+                        f"execute in minecraft:overworld if loaded {cx} 64 {cz}"):
+                    loaded = False
+                    break
+            settled = settled + 1 if loaded else 0
+            if settled > VILLAGE_SETTLE:  # mobs load a moment after their chunk
+                return villagers
+            await asyncio.sleep(0.25)
+        return None
+
+    async def release_leftovers(self) -> None:
+        """Release chunks a count left loaded because the brain or the server connection stopped halfway.
+        Cheap to call often: it does nothing when there are none, or while a count is using them."""
+        if self._borrowed and not self._counting.locked():
+            async with self._counting:
+                await self._release_borrowed()
+
+    async def _release_borrowed(self) -> None:
+        """Release our own chunks. If the server can't be reached they stay on record, to try again later."""
+        if not self._borrowed:
+            return
+        try:
+            for area in self._borrowed:
+                await self._rcon.command(f"{FORCELOAD} remove {' '.join(map(str, area))}")
+        except Exception as e:
+            log.warning("could not release force-loaded chunks yet, will try again: %r", e)
+            return
+        self._remember_borrowed([])
+
+    def _remember_borrowed(self, areas: list[list[int]]) -> bool:
+        """Keep the record on disk too, so a restarted brain can release them. False if it can't be saved."""
+        if self._borrowed_file:
+            try:
+                self._borrowed_file.parent.mkdir(parents=True, exist_ok=True)
+                fresh = self._borrowed_file.with_suffix(".tmp")
+                fresh.write_text(json.dumps(areas))
+                fresh.replace(self._borrowed_file)  # all or nothing: never half a record
+            except OSError:
+                log.exception("could not save %s", self._borrowed_file)
+                return False
+        self._borrowed = areas
+        return True
+
+    def _load_borrowed(self) -> list[list[int]]:
+        try:
+            areas = json.loads(self._borrowed_file.read_text()) if self._borrowed_file else []
+            return [[int(n) for n in area] for area in areas]
+        except FileNotFoundError:
+            return []
+        except (OSError, ValueError, TypeError):
+            log.exception("could not read %s", self._borrowed_file)
+            return []
 
     async def locate_biome(self, player: str, biome: str) -> Found | None:
         return parse_locate(await self._rcon.command(f"execute at {player} run locate biome minecraft:{biome}"))

@@ -10,7 +10,7 @@ from pathlib import Path
 
 from .chat import History, clean_reply, drop_made_up_coords, gesture_in, is_addressed, pointing_at, split_reply
 from .config import Config
-from .game import Game, sleep_percentage
+from .game import BORROWED_FILE, Game, sleep_percentage
 from .bag import Bag
 from .knowledge import Knowledge
 from .link import BodyLink
@@ -20,13 +20,14 @@ from .buddy import Buddy
 from .builds import BuildStore, Builds, answer, asked_way, bridge_shape, carry_on_answer
 from .errands import ErrandStore, Errands, GatherBook
 from .players import Roster
-from .quests import Event, QuestBook, QuestMaster, QuestStore
+from .quests import DEFAULT_DB, Event, QuestBook, QuestMaster, QuestStore
 from .rcon import Rcon
 from .rest import Rest
 from .reactions import Reaction, Reactions
 from .recipes import Recipes
 from .wiki import Wiki
 from .tools import Toolbox, tool_schemas
+from .trips import Trips
 
 log = logging.getLogger("brain")
 PLAYER_COOLDOWN_S = 3.0
@@ -49,6 +50,8 @@ CHALLENGE_HOW = {
 ADVENTURE_HOW = ("The exact adventure details are posted right after your reply, so react in one short, excited sentence "
                  "without repeating them.")
 PROGRESS_HOW = "Cheer them on in one short sentence, saying the numbers or distance exactly."
+DETOUR_HOW = ("The exact new direction and distance are posted right after your reply, so just say in one short, excited "
+              "sentence that you found a closer one, without numbers or directions.")
 DONE_HOW = ("The exact quest and reward are posted right after your reply, so just celebrate in one short sentence; "
             "if you got new gear, show it off.")
 ERRAND_HOW = ("Say only what the errand note says, in one or two short sentences. Don't make up where he's going, "
@@ -72,13 +75,15 @@ async def run() -> None:
     link = BodyLink(config.body_host, config.body_port)
     roster = Roster.load()
     llm = Llm(config, known_players=roster.describe())
-    game = Game(Rcon(config.rcon_host, config.rcon_port, config.rcon_password), config.bot_name)
+    game = Game(Rcon(config.rcon_host, config.rcon_port, config.rcon_password), config.bot_name,
+                borrowed_file=BORROWED_FILE)
     knowledge = Knowledge.load()
     tools = tool_schemas(knowledge)
     quest_book = QuestBook.load()
-    quests = QuestMaster(quest_book, QuestStore(), game, call=roster.call)
+    trips = Trips(game, DEFAULT_DB)
+    quests = QuestMaster(quest_book, QuestStore(), game, call=roster.call, trips=trips)
     adventures = AdventureMaster(AdventureBook.load(quest_book.challenges), AdventureStore(), game, call=roster.call,
-                                 compose=llm.compose_adventure)
+                                 compose=llm.compose_adventure, trips=trips)
     gather_book = GatherBook.load()
     errands = Errands(gather_book, ErrandStore(), link, game, call=roster.call)
     builds = Builds(BuildStore(), link, game, call=roster.call, can_gather=lambda item: gather_book.find(item) is not None,
@@ -97,7 +102,11 @@ async def run() -> None:
     last_answered: dict[str, float] = {}
     last_spoke = [float("-inf")]
     rest = Rest(game, link, busy=lambda: errands.busy or builds.busy, release=lambda: sync_players())
-    reactions = Reactions(game, call=roster.call, last_spoke=lambda: last_spoke[0])
+
+    def passed_over(players: list[str], structure: str, x: int, z: int) -> bool:
+        return trips.passed_over(structure, x, z, [master.destination(p, structure)
+                                                   for p in players for master in (quests, adventures)])
+    reactions = Reactions(game, call=roster.call, last_spoke=lambda: last_spoke[0], passed_over=passed_over)
 
     def gesture(kind: str, **params) -> None:
         """Body language, fire and forget: it must never hold up what Steve says."""
@@ -230,6 +239,7 @@ async def run() -> None:
         happened, how, fallback = {
             "done": (f"{who} just finished their challenge", DONE_HOW, f"Woohoo, {who} did it!"),
             "progress": (f"{who} made progress on their challenge", PROGRESS_HOW, f"Keep going, {who}!"),
+            "detour": (f"Steve found somewhere closer for {who}'s trip", DETOUR_HOW, f"Change of plan, {who}!"),
             "hint": (f"Steve spotted something for {who}'s challenge", "", ""),
             "returned": (f"Steve gave {who} something he picked up (something they dropped, or loot a mob dropped)",
                          "Tell them in one short sentence what you gave them; don't say whose it was.",
@@ -316,6 +326,7 @@ async def run() -> None:
     async def watch_quests() -> None:
         while True:
             await asyncio.sleep(QUEST_POLL_S)
+            await game.release_leftovers()
             try:
                 for event in await buddy.tick(set(humans)):
                     log.info("challenge %s: %s", event.kind, event.message)

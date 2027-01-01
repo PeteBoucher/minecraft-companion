@@ -100,7 +100,9 @@ class Reactions:
                  last_spoke: Callable[[], float] = lambda: float("-inf"),
                  clock: Callable[[], float] = time.monotonic, seen_file: Path | None = SEEN_FILE,
                  sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
-                 choice: Callable[[list[str]], str] = random.choice):
+                 choice: Callable[[list[str]], str] = random.choice,
+                 passed_over: Callable[[list[str], str, int, int], bool] = lambda players, structure, x, z: False):
+        self._passed_over = passed_over  # (players near Steve, structure, x, z): not one to point out
         self._choice = choice
         self._game, self._call, self._last_spoke, self._clock = game, call, last_spoke, clock
         self._sleep = sleep
@@ -354,6 +356,9 @@ class Reactions:
             key = f"{seen.dimension}:{structure}:{found.x}:{found.z}"
             if key in self._seen:
                 return
+            near = [p for p, s in self._players.items() if s.near]
+            if found.distance > ALREADY_THERE and self._passed_over(near, structure, found.x, found.z):
+                return  # not marked as seen: it may be worth a word another day
             self._seen.add(key)
             self._save_seen()
             if found.distance <= ALREADY_THERE:

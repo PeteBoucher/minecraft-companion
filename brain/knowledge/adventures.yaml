@@ -8,7 +8,8 @@
 # Each step is either an existing challenge from quests.yaml (`challenge: key`, optionally with
 # a different `title`, `goal` or `tip`) or written out in full with the same fields as a challenge.
 # `story` is posted word for word when the step begins, so keep it short (under 160 characters)
-# and kid-friendly. A travel step that can't be found within 2000 blocks is skipped.
+# and kid-friendly. A travel step that can't be found within 2000 blocks is skipped;
+# trips go somewhere new, and only to villages where people still live (brain/trips.py).
 #
 # The finishing reward is one item from `rewards` for everyone in the party, at most one rewarded
 # adventure per player per day (separate from the daily challenge rewards).
@@ -20,7 +21,7 @@ adventures:
     outro: Pip is home safe, and the whole village is cheering your name!
     steps:
       - challenge: village
-        title: find the nearest village
+        title: find Pip's village
         story: Pip says home has houses, a bell and lots of hay. Let's find a village!
       - challenge: bread
         title: bake 5 bread for Pip's family

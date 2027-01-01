@@ -204,6 +204,28 @@ def test_structure_nearby_is_pointed_out_once():
         clock.now += GAP_S
 
 
+def test_a_village_the_trip_passed_over_is_not_pointed_out():
+    asked = []
+
+    def passed_over(players, structure, x, z):
+        asked.append((players, structure, x, z))
+        return quiet
+    game, clock = FakeGame(), Clock()
+    reactions = Reactions(game, clock=clock, seen_file=None, passed_over=passed_over)
+    game.structures["village"] = Found(60, 0, 60)
+    quiet, got = True, []
+    for _ in range(12):
+        got += run(reactions.tick({SAM}))
+        clock.now += GAP_S
+    assert got == [] and asked == [([SAM], "village", 60, 0)]
+    quiet = False  # the trip is over, and they come by again
+    game.pos_of[SAM] = (0.0, 64.0, 30.0)
+    for _ in range(12):
+        got += run(reactions.tick({SAM}))
+        clock.now += GAP_S
+    assert len(got) == 1 and "village" in got[0].fact
+
+
 def test_structures_are_not_rechecked_until_the_player_moves():
     reactions, game, _ = make()
     for _ in range(15):

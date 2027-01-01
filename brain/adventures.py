@@ -12,6 +12,7 @@ The story and step details are posted word for word ("say"); Steve's model only 
 
 import json
 import logging
+import math
 import random
 import re
 import sqlite3
@@ -24,7 +25,8 @@ import yaml
 
 from .game import ID_RE, Game, compass
 from .quests import (ARRIVED, DEFAULT_DB, DISTANCE_BANDS, FISH_OBJECTIVE, MAX_TRAVEL, Challenge, Event, Progress,
-                     _place, _validate, challenge_from, closer_structure, kill_objective)
+                     _place, _validate, challenge_from, kill_objective)
+from .trips import Trips
 
 log = logging.getLogger(__name__)
 
@@ -227,6 +229,13 @@ class AdventureStore:
                          (step, target, tx, tz, adventure_id))
         self._db.commit()
 
+    def retarget(self, adventure_id: int, step: int, tx: int, tz: int) -> bool:
+        """Send a trip somewhere else, unless the party has moved on from that step in the meantime."""
+        cur = self._db.execute("UPDATE adventures SET tx = ?, tz = ? WHERE id = ? AND step = ? AND status = 'active'",
+                               (tx, tz, adventure_id, step))
+        self._db.commit()
+        return cur.rowcount > 0
+
     def set_baseline(self, adventure_id: int, player: str, baseline: int) -> None:
         self._db.execute("UPDATE party SET baseline = ? WHERE adventure = ? AND player = ?",
                          (baseline, adventure_id, player))
@@ -275,12 +284,12 @@ class AdventureMaster:
     def __init__(self, book: AdventureBook, store: AdventureStore, game: Game,
                  call: Callable[[str], str] = lambda n: n, rng: random.Random | None = None,
                  compose: Callable[[dict[str, str]], Awaitable[dict | None]] | None = None,
-                 remix_chance: float = REMIX_CHANCE):
+                 remix_chance: float = REMIX_CHANCE, trips: Trips | None = None):
+        self._trips = trips or Trips(game)
         self._book, self._store, self._game, self._call = book, store, game, call
         self._rng = rng or random.Random()
         self._compose, self._remix_chance = compose, remix_chance
         self._ready: Adventure | None = None  # a made-up adventure waiting to be used
-        self._relocated: dict[tuple[int, int], float] = {}  # (adventure, step) -> last look for a closer structure
         self._seen: dict[tuple[int, int], int] = {}  # (adventure id, step) -> last progress seen by poll
 
     async def setup(self) -> None:
@@ -317,6 +326,11 @@ class AdventureMaster:
             return None
         adventure = Adventure.from_json(row["definition"])
         return adventure.steps[row["step"]].challenge if row["step"] < len(adventure.steps) else None
+
+    def destination(self, player: str, target: str) -> tuple[int, int] | None:
+        """Where the player's adventure is taking them, if this step is a trip to this kind of place."""
+        row = self._store.active_for(player)
+        return (row["tx"], row["tz"]) if row and row["target"] == target and row["tx"] is not None else None
 
     def _party(self, adventure_id: int) -> str:
         return " and ".join(self._call(m["player"]) for m in self._store.members(adventure_id))
@@ -427,11 +441,17 @@ class AdventureMaster:
             try:
                 adventure = Adventure.from_json(row["definition"])
                 c = adventure.steps[row["step"]].challenge
+                if c.kind in ("structure", "biome") and row["tx"] is None:
+                    continue  # just started: still picking where to go
                 progress = await self._progress(row, c, online)
                 speaker = row["leader"] if row["leader"] in online else here[0]
                 if progress.complete:
                     events.append(await self._advance(row, adventure, speaker, online))
-                elif (cheer := self._cheer(row, c, progress)) is not None:
+                    continue
+                cheer = self._cheer(row, c, progress)
+                if progress.detour:
+                    events.append(Event(speaker, "detour", progress.extra, f"{progress.extra}."))
+                elif cheer is not None:
                     events.append(Event(speaker, "progress", cheer))
             except Exception:
                 log.exception("checking adventure %s failed", adventure_id)
@@ -527,12 +547,12 @@ class AdventureMaster:
             for target in targets:
                 if c.kind == "biome" and await self._game.in_biome(member, target):
                     continue
-                locate = self._game.locate_structure if c.kind == "structure" else self._game.locate_biome
-                found = await locate(member, target)
+                found = (await self._trips.find(member, target, pos) if c.kind == "structure"
+                         else await self._game.locate_biome(member, target))
                 if found and found.distance <= MAX_TRAVEL:
                     self._store.set_step(adventure_id, step, target, found.x, found.z)
                     where = f"{found.distance} blocks {compass(found.x - pos[0], found.z - pos[2])} of {self._call(member)}"
-                    return step, f"The nearest {_place(target)} is about {where}"
+                    return step, f"The {_place(target)} is about {where}"
             return None
         return None
 
@@ -552,26 +572,32 @@ class AdventureMaster:
                 total += max(0, await self._baseline(m["player"], c) - m["baseline"])
             return Progress(min(total, c.goal), c.goal)
         tx, tz = row["tx"], row["tz"]
-        nearest: tuple[int, str, float, float] | None = None
+        if tx is None:
+            return Progress(0, 1, "Steve is still working out where to go")
+        going: list[tuple[float, str, tuple[float, float, float]]] = []
         for member in here:
-            if await self._game.dimension(member) != "overworld":
-                continue
-            pos = await self._game.position(member)
-            if pos is None:
-                continue
-            if c.kind == "structure" and (closer := await closer_structure(
-                    self._game, self._relocated, (row["id"], row["step"], member), member, str(row["target"]), pos, tx, tz)):
-                tx, tz = closer
-                self._store.set_step(row["id"], row["step"], row["target"], tx, tz)
-            dx, dz = tx - pos[0], tz - pos[2]
-            distance = round((dx * dx + dz * dz) ** 0.5)
-            arrived = (await self._game.in_biome(member, row["target"]) if c.kind == "biome" else distance <= ARRIVED)
-            if arrived:
-                return Progress(1, 1)
-            if nearest is None or distance < nearest[0]:
-                nearest = (distance, member, dx, dz)
-        if nearest is None:
+            if await self._game.dimension(member) == "overworld" and (pos := await self._game.position(member)):
+                going.append((math.dist((pos[0], pos[2]), (tx, tz)), member, pos))
+        if not going:
             return Progress(0, 1, "Someone needs to be in the Overworld for this one")
-        distance, member, dx, dz = nearest
-        return Progress(0, 1, f"The {_place(str(row['target']))} is about {distance} blocks {compass(dx, dz)} of "
-                              f"{self._call(member)}", distance)
+        going.sort()
+        detour = False
+        for n, (_, member, pos) in enumerate(going):
+            if c.kind == "biome":
+                if await self._game.in_biome(member, row["target"]):
+                    return Progress(1, 1)
+                continue
+            if closer := await self._trips.closer(("adventure", row["id"], row["step"], member), member,
+                                                  str(row["target"]), pos, tx, tz, leading=n == 0):
+                if self._store.retarget(row["id"], row["step"], *closer):
+                    (tx, tz), detour = closer, True
+            if math.dist((pos[0], pos[2]), (tx, tz)) <= ARRIVED:
+                self._trips.arrived(row["target"], tx, tz)
+                return Progress(1, 1)
+        _, member, pos = going[0]  # the closest of the party
+        dx, dz = tx - pos[0], tz - pos[2]
+        distance, place = round(math.hypot(dx, dz)), _place(str(row["target"]))
+        where = f"about {distance} blocks {compass(dx, dz)} of {self._call(member)}"
+        if detour:
+            return Progress(0, 1, f"There's a closer {place} now, so head there instead: it's {where}", distance, detour=True)
+        return Progress(0, 1, f"The {place} is {where}", distance)

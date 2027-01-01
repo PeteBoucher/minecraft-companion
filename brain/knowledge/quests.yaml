@@ -167,7 +167,7 @@ challenges:
   village:
     size: long
     kind: structure
-    title: visit the nearest village
+    title: visit a village
     target: village
     tip: Villages are on plains, deserts, savannas, taigas and snowy plains.
   trial_chambers:

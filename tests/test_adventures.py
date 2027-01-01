@@ -29,6 +29,7 @@ class FakeGame:
         self.pos = {SAM: (0.0, 64.0, 0.0), ALEX: (10.0, 64.0, 0.0)}
         self.dim = {SAM: "overworld", ALEX: "overworld"}
         self.structures = {"village": Found(300, 300, 424)}  # x, z, distance
+        self.villagers = 6
         self.given = []
 
     async def online(self):
@@ -54,6 +55,12 @@ class FakeGame:
 
     async def locate_structure(self, p, s):
         return self.structures.get(s)
+
+    async def locate_structure_from(self, x, z, s):
+        return None
+
+    async def count_villagers(self, x, z, enough):
+        return self.villagers
 
     async def locate_biome(self, p, b):
         return None
@@ -178,7 +185,7 @@ def test_invites():
 def test_travel_step_gives_a_direction_and_far_ones_are_skipped():
     master, _, game = make([TRIP])
     started = run(master.start(SAM))
-    assert "The nearest village is about 424 blocks south-east of Sam" in started["say"][1]
+    assert "The village is about 424 blocks south-east of Sam" in started["say"][1]
     game.pos[SAM] = (290.0, 64.0, 290.0)
     events = run(master.poll({SAM}))
     assert "Step 1 done: find a village" in events[0].say
@@ -293,6 +300,74 @@ def test_a_closer_village_of_the_same_kind_counts():
     run(master.start(SAM))  # picked the village 424 blocks south-east
     game.structures["village"] = Found(0, -50, 50)  # walking around, a closer one turns up to the north
     status = run(master.status(SAM))
-    assert "The village is about 50 blocks north of Sam" in status["message"]
+    assert "There's a closer village now, so head there instead: it's about 50 blocks north of Sam" in status["message"]
     game.pos[SAM] = (0.0, 64.0, -30.0)
     assert "Step 1 done" in run(master.poll({SAM}))[0].say
+
+
+def test_asking_the_way_while_the_party_arrives_doesnt_undo_the_step():
+    master, store, game = make([TRIP])
+    run(master.start(SAM))
+
+    async def scenario():
+        counting, go_on = asyncio.Event(), asyncio.Event()
+
+        async def slow_count(x, z, enough):
+            counting.set()
+            await go_on.wait()
+            return 6
+        game.count_villagers = slow_count
+        game.structures["village"] = Found(0, -50, 50)
+        asked = asyncio.create_task(master.status(SAM))  # waits while it counts a closer village
+        await counting.wait()
+        game.pos[SAM] = (300.0, 64.0, 300.0)  # meanwhile they reach the one they were sent to
+        assert "Step 1 done" in (await master.poll({SAM}))[0].say
+        go_on.set()
+        await asked
+    run(scenario())
+    assert store.active_for(SAM)["step"] == 1 and master.step_of(SAM) == LOGS
+
+
+def test_checking_an_adventure_that_is_still_picking_its_village(caplog):
+    master, _, game = make([TRIP])
+
+    async def scenario():
+        counting, go_on = asyncio.Event(), asyncio.Event()
+
+        async def slow_count(x, z, enough):
+            counting.set()
+            await go_on.wait()
+            return 6
+        game.count_villagers = slow_count
+        starting = asyncio.create_task(master.start(SAM))
+        await counting.wait()
+        assert await master.poll({SAM}) == []
+        assert "still working out where to go" in (await master.status(SAM))["message"]
+        go_on.set()
+        assert (await starting)["ok"]
+    run(scenario())
+    assert caplog.records == []  # poll logs its errors rather than raising them
+
+
+def test_steve_says_when_the_trip_changes_village():
+    master, _, game = make([TRIP])
+    run(master.start(SAM))
+    game.structures["village"] = Found(0, -80, 80)
+    (event,) = run(master.poll({SAM}))
+    assert event.kind == "detour"
+    assert event.say == "There's a closer village now, so head there instead: it's about 80 blocks north of Sam."
+    assert run(master.poll({SAM})) == []  # said once, and not cheered as progress
+
+
+def test_a_friend_far_behind_doesnt_change_where_the_party_is_going():
+    master, _, game = make([TRIP])
+    run(master.start(SAM))
+    run(master.invite(SAM, ALEX))
+    game.pos = {SAM: (200.0, 64.0, 200.0), ALEX: (-900.0, 64.0, 0.0)}
+    nearest = {SAM: Found(300, 300, 141), ALEX: Found(-900, -100, 100)}
+
+    async def locate(player, structure):
+        return nearest[player]
+    game.locate_structure = locate
+    assert all(event.kind == "progress" for event in run(master.poll({SAM, ALEX})))
+    assert master.destination(SAM, "village") == (300, 300)
