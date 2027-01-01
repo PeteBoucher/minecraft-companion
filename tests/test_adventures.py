@@ -326,3 +326,24 @@ def test_asking_the_way_while_the_party_arrives_doesnt_undo_the_step():
         await asked
     run(scenario())
     assert store.active_for(SAM)["step"] == 1 and master.step_of(SAM) == LOGS
+
+
+def test_checking_an_adventure_that_is_still_picking_its_village(caplog):
+    master, _, game = make([TRIP])
+
+    async def scenario():
+        counting, go_on = asyncio.Event(), asyncio.Event()
+
+        async def slow_count(x, z, enough):
+            counting.set()
+            await go_on.wait()
+            return 6
+        game.count_villagers = slow_count
+        starting = asyncio.create_task(master.start(SAM))
+        await counting.wait()
+        assert await master.poll({SAM}) == []
+        assert "still working out where to go" in (await master.status(SAM))["message"]
+        go_on.set()
+        assert (await starting)["ok"]
+    run(scenario())
+    assert caplog.records == []  # poll logs its errors rather than raising them

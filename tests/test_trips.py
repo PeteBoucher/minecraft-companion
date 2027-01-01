@@ -98,6 +98,16 @@ def test_no_searching_around_when_the_nearest_is_out_of_reach():
         assert find(Trips(world)) is None and world.searches == 0
 
 
+def test_a_nearest_just_out_of_reach_can_hide_a_closer_one():
+    """Seen in a playtest: locate said 2047 blocks, with another village 1432 blocks away."""
+    world = World({(1334, -522): 6, (-1642, 1222): 6})
+
+    async def not_really_the_nearest(player, target):
+        return Found(-1642, 1222, 2047)
+    world.locate_structure = not_really_the_nearest
+    assert spot(find(Trips(world))) == (1334, -522)
+
+
 def test_what_steve_keeps_quiet_about():
     trips = Trips(World({(300, 0): 0, (-900, 0): 2, (0, 1400): 8}))
     assert not trips.passed_over("village", 300, 0, [None])  # not counted yet: who knows

@@ -440,6 +440,8 @@ class AdventureMaster:
             try:
                 adventure = Adventure.from_json(row["definition"])
                 c = adventure.steps[row["step"]].challenge
+                if c.kind in ("structure", "biome") and row["tx"] is None:
+                    continue  # just started: still picking where to go
                 progress = await self._progress(row, c, online)
                 speaker = row["leader"] if row["leader"] in online else here[0]
                 if progress.complete:
@@ -565,6 +567,8 @@ class AdventureMaster:
                 total += max(0, await self._baseline(m["player"], c) - m["baseline"])
             return Progress(min(total, c.goal), c.goal)
         tx, tz = row["tx"], row["tz"]
+        if tx is None:
+            return Progress(0, 1, "Steve is still working out where to go")
         nearest: tuple[int, str, float, float] | None = None
         for member in here:
             if await self._game.dimension(member) != "overworld":

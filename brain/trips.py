@@ -17,6 +17,7 @@ from .game import Found, Game
 log = logging.getLogger(__name__)
 
 MAX_TRAVEL = 2000  # don't send anyone to a structure or biome further than this
+HOPELESS = 2 * MAX_TRAVEL  # locate's "nearest" can be this far off the real nearest; beyond it, give up
 RELOCATE_S = 30  # on a structure trip, look this often for a closer one of the same kind
 CLOSER_BY = 32  # blocks: a structure has to be at least this much closer to switch to it
 MIN_VILLAGERS = 4  # fewer than this and a village feels empty
@@ -53,8 +54,8 @@ class Trips:
         """The nearest good destination within MAX_TRAVEL: a new one if there is one, or else one they've
         been to. A village has to have enough villagers either way; None if there's no such place."""
         nearest = await self._game.locate_structure(player, target)
-        if nearest is None or nearest.distance > MAX_TRAVEL:
-            return None  # searching around the player won't turn up anything closer
+        if nearest is None or nearest.distance > HOPELESS:
+            return None  # searching around the player won't turn up anything in reach
         checks = [MAX_CHECKS]
         tried: set[tuple[int, int]] = set()
         found = {(nearest.x, nearest.z)}
